@@ -152,7 +152,7 @@ func (s *Service) ListConnectors(ownerUserID int64) []domain.KnowledgeConnector 
 	rows := s.store.ListKnowledgeConnectors(ownerUserID)
 	out := make([]domain.KnowledgeConnector, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, s.decorateOAuth(r).Public())
+		out = append(out, s.publicConnector(r))
 	}
 	return out
 }
@@ -163,7 +163,24 @@ func (s *Service) GetConnector(ownerUserID int64, id string) (domain.KnowledgeCo
 	if !ok {
 		return domain.KnowledgeConnector{}, false
 	}
-	return s.decorateOAuth(c).Public(), true
+	return s.publicConnector(c), true
+}
+
+func (s *Service) retiredFeishu(c domain.KnowledgeConnector) bool {
+	if !strings.EqualFold(strings.TrimSpace(c.Type), domain.ConnectorTypeFeishu) {
+		return false
+	}
+	_, registered := s.registry.Factory(c.Type)
+	return !registered
+}
+
+func (s *Service) publicConnector(c domain.KnowledgeConnector) domain.KnowledgeConnector {
+	if s.retiredFeishu(c) {
+		// A legacy connector remains visible for deletion only. Do not advertise it
+		// in the enabled sources list or return its previous configuration.
+		return domain.KnowledgeConnector{ID: c.ID, OwnerUserID: c.OwnerUserID, Name: c.Name, Type: c.Type, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+	}
+	return s.decorateOAuth(c).Public()
 }
 
 // CreateConnector validates, seals credentials, and saves a new connector
@@ -234,6 +251,9 @@ func (s *Service) UpdateConnector(_ context.Context, ownerUserID int64, id strin
 	existing, ok := s.store.GetKnowledgeConnector(ownerUserID, id)
 	if !ok {
 		return domain.KnowledgeConnector{}, apperr.New(apperr.NotFound, ErrConnectorNotFound.Error())
+	}
+	if s.retiredFeishu(existing) {
+		return domain.KnowledgeConnector{}, apperr.New(apperr.Forbidden, "已停用的连接器不能更改类型或复用凭据")
 	}
 	// Edits share the connector lock with OAuth start/refresh/callback so a
 	// concurrent authorization cannot persist results onto a changed connector.
@@ -342,6 +362,9 @@ func (s *Service) CheckConnector(ctx context.Context, ownerUserID int64, id stri
 		saved, ok := s.store.GetKnowledgeConnector(ownerUserID, id)
 		if !ok {
 			return CheckResult{ConnectorID: id, OK: false, Error: ErrConnectorNotFound.Error()}
+		}
+		if s.retiredFeishu(saved) {
+			return CheckResult{ConnectorID: id, OK: false, Error: "已停用的连接器不能复用凭据"}
 		}
 		typ := saved.Type
 		endpoint := saved.Endpoint

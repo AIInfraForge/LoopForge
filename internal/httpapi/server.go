@@ -101,6 +101,7 @@ type Server struct {
 	notifications   *notificationHandlers
 	botInteractions *botInteractionHandlers
 	botIdentities   *botIdentityHandlers
+	feishu          *feishuHandlers
 	know            *knowledgeHandlers // knowledge.go / knowledge_proxy.go
 	evolution       *evolutionHandlers // evolution.go / evolution_jobs.go
 }
@@ -129,6 +130,9 @@ func NewWithNotificationsAndBackground(ctx context.Context, s *repo.Store, e *en
 		h.startSessionJanitor(ctx)
 		h.startAttachmentSweeper(ctx)
 	})
+	if ctx != nil && s != nil {
+		go sweepFeishuReservations(ctx, s.FeishuRepo)
+	}
 	return router, bg
 }
 
@@ -192,6 +196,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		schedule:        &scheduleHandlers{deps: d},
 		tokens:          &tokenHandlers{deps: d},
 		syncAPI:         &syncHandlers{deps: d},
+		feishu:          newFeishuHandlers(d),
 		know:            &knowledgeHandlers{deps: d, svc: knowledgeSvc, exec: knowledgeExec, legacy: knowledge.NewLegacyService(s, randomID), activity: &knowledgeActivityLog{}},
 		evolution:       newEvolutionHandlers(d),
 	}
@@ -579,6 +584,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 
 	// --- asset evolution（进化中心）---
 	registerEvolutionRoutes(g, api.evolution)
+
+	api.feishu.register(g)
 
 	// --- knowledge connectors (per-user read-only sources) ---
 	g.GET("/api/knowledge/connector-types", api.know.connectorTypes)

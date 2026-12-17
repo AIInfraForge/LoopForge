@@ -314,7 +314,7 @@ func TestMCPConnectorReadOnlyFilterAndCustomRegistryExtension(t *testing.T) {
 	ctx := context.Background()
 
 	// Registry exposes all built-in types plus the custom plugin cleanly.
-	if types := svc.ConnectorTypes(); len(types) != 7 || types[len(types)-1].Type != "feishu_wiki" {
+	if types := svc.ConnectorTypes(); len(types) != 6 || types[len(types)-1].Type != "feishu_wiki" {
 		t.Fatalf("unexpected registered connector types: %+v", types)
 	}
 

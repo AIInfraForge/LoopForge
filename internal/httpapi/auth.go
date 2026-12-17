@@ -236,6 +236,11 @@ func (h *authHandlers) authCurrent(c *gin.Context) {
 			AuthTime:    time.Now().UTC(),
 		}
 		h.syncAuthUserRecord(user, "gateway")
+		// Refreshing the profile in another tab must not invalidate outstanding
+		// verification tickets or private media receipts for this login.
+		if prev := h.deps.feishuCookie(r); prev != nil && prev.ID == user.ID && strings.EqualFold(prev.LoginName, user.LoginName) {
+			user.AuthTime = prev.AuthTime
+		}
 		user.AvatarURL = auth.AvatarURL(user.LoginName, 100)
 		if token, signErr := h.getAuthClient().SignUser(user); signErr == nil && token != "" {
 			h.setAuthCookie(c.Writer, c.Request, token)
@@ -350,6 +355,12 @@ func (h *authHandlers) authExchange(c *gin.Context) {
 }
 
 func (h *authHandlers) authLogout(c *gin.Context) {
+	if err := h.deps.revokeFeishuBrowser(c.Request); err != nil {
+		log.Print("feishu session revocation failed during sign-out")
+		h.clearAuthCookie(c.Writer, c.Request)
+		feishuError(c, http.StatusServiceUnavailable, "feishu_revocation_failed", "已清除浏览器登录信息，服务端飞书会话撤销失败。")
+		return
+	}
 	h.clearAuthCookie(c.Writer, c.Request)
 	c.JSON(http.StatusOK, map[string]any{"user": auth.FallbackGuestUser()})
 }

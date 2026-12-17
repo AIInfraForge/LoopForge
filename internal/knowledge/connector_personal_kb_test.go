@@ -588,7 +588,10 @@ func TestFeishuConnectorTATCacheRefreshPermErrorAndCitation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(newMemoryConnectorStore(), nil)
+	// Exercise the old adapter in isolation. It must not be registered in production.
+	registry := DefaultRegistry()
+	registry.Register(newFeishuFactory())
+	svc := NewServiceWithRegistry(newMemoryConnectorStore(), registry, nil)
 	ctx := context.Background()
 	created, err := svc.CreateConnector(ctx, 1, ConnectorInput{
 		Name:     "飞书知识库",
@@ -686,4 +689,33 @@ func TestNativeHTTPClientRejectsCrossOriginRedirect(t *testing.T) {
 		t.Fatal("expected non-nil error")
 	}
 	_ = errors.Unwrap(unwrapped)
+}
+
+func TestFeishuLegacyConnectorIsDeleteOnly(t *testing.T) {
+	store := newMemoryConnectorStore()
+	svc := NewService(store, nil)
+	old := domain.KnowledgeConnector{ID: "old", OwnerUserID: 1, Type: domain.ConnectorTypeFeishu, Name: "Existing Feishu", Enabled: true, SecretEnc: "legacy"}
+	if err := store.PutKnowledgeConnector(old); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if c, ok := svc.GetConnector(1, old.ID); !ok || c.Enabled || c.SecretEnc != "" {
+		t.Fatal("unavailable connector was still offered")
+	}
+	if _, _, err := svc.ResolveEnabledConnector(1, old.ID); err == nil {
+		t.Fatal("legacy credential was used")
+	}
+	if _, err := svc.CreateConnector(ctx, 1, ConnectorInput{Type: domain.ConnectorTypeFeishu, Name: "new"}); err == nil {
+		t.Fatal("second configuration path still active")
+	}
+	override := ConnectorInput{Type: domain.ConnectorTypeMCP, Name: "other", Endpoint: "https://example.org"}
+	if _, err := svc.UpdateConnector(ctx, 1, old.ID, override); !isAppErrKind(err, apperr.Forbidden) {
+		t.Fatalf("retired credentials editable: %v", err)
+	}
+	if got := svc.CheckConnector(ctx, 1, old.ID, &override); got.OK || !strings.Contains(got.Error, "已停用") {
+		t.Fatalf("retired check: %v", got)
+	}
+	if err := svc.DeleteConnector(1, old.ID); err != nil {
+		t.Fatal(err)
+	}
 }

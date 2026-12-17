@@ -912,6 +912,8 @@ func allModels() []any {
 		knowledgeSettingsRow{},
 		knowledgeSubmissionRow{},
 		knowledgeConnectorRow{},
+		feishuAppRow{},
+		feishuRevokedSessionRow{},
 		knowledgeConnectorUsageRow{},
 		knowledgeDocumentUsageRow{},
 		knowledgeUsageEventRow{},

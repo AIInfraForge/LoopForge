@@ -3,6 +3,8 @@ import { api } from "./api";
 import { openCredentialSettings } from "./credentials";
 import { uiText as t } from "./display-copy";
 import { feishuDocumentURL } from "./feishu-link";
+import { feishuPaths, feishuQuestion } from "./feishu-analysis";
+import HarnessSelect from "./HarnessSelect";
 import HarnessIcon from "./HarnessIcon";
 import { IconButton } from "./ui";
 import "./feishu-reader.css";
@@ -13,6 +15,10 @@ const imageTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"
 
 function sameOwner(binding, user) {
   return !!user?.id && !user.isGuest && binding?.ownerUserId === user.id;
+}
+
+function environmentLabel({ machineLabel, sandbox }) {
+  return machineLabel + " · " + (sandbox === "native" ? t("系统轻量隔离", "Native sandbox") : "Docker");
 }
 
 function stale(err) {
@@ -124,19 +130,39 @@ function DocumentItem({ item, index, url, version, ownerUserId, onClose }) {
 
 // Kept outside the ordinary draft, session, history and message queue. Closing
 // it unmounts all media previews and aborts the requests belonging to this view.
-export default function FeishuReader({ initialText, caret, user, projectName, onClose }) {
+export default function FeishuReader({ initialText, caret, user, projectName, context, onClose }) {
   const [text, setText] = useState(initialText);
   const [app, setApp] = useState(null);
   const [result, setResult] = useState(null);
-  const [reading, setReading] = useState(false);
+  const [pending, setPending] = useState("");
+  const [modelChoice, setModelChoice] = useState(null);
+  const [includeMedia, setIncludeMedia] = useState(false);
+  const [files, setFiles] = useState(null);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const input = useRef(null);
   const output = useRef(null);
-  const request = useRef(null);
+  const operation = useRef(null);
   const status = useRef(null);
   const url = feishuDocumentURL(text);
   const enabled = app?.configured && app.enabled;
+  const question = feishuQuestion(text, url);
+  const model = modelChoice ?? context.current;
+  const modelValid = !!model && context.options.some((entry) => entry.value === model);
+  const { paths, error: pathError } = feishuPaths(files || "");
+  const canAnalyze = enabled && url && !pending && !context.unavailable && modelValid && question && !pathError;
+  const answered = result?.answer !== undefined;
+  const target = JSON.stringify([context.projectId, context.runnerId, context.sandbox,
+    context.workspaceRunId, context.current, context.unavailable, !!modelChoice && !modelValid]);
+  const lastTarget = useRef(target);
+  useLayoutEffect(() => {
+    if (lastTarget.current === target) return;
+    lastTarget.current = target;
+    if (answered || pending === "analyze") return onClose();
+    setFiles(null);
+    setIncludeMedia(false);
+    setModelChoice(null);
+  }, [target, answered, pending, onClose]);
 
   useLayoutEffect(() => {
     if (result) output.current?.focus({ preventScroll: true });
@@ -147,7 +173,6 @@ export default function FeishuReader({ initialText, caret, user, projectName, on
     input.current.setSelectionRange(caret, caret);
     const controller = new AbortController();
     const { signal } = controller;
-    request.current = controller;
     const changed = (event) => {
       if (event.source === window.parent && event.origin === location.origin &&
           event.data?.type === "agentflow-feishu-app-changed") onClose();
@@ -168,33 +193,77 @@ export default function FeishuReader({ initialText, caret, user, projectName, on
     });
     return () => {
       controller.abort();
+      operation.current?.abort();
       window.removeEventListener("message", changed);
       window.removeEventListener("storage", storage);
       window.removeEventListener("pagehide", onClose);
     };
   }, [onClose, user?.id, user?.isGuest]);
 
-  async function read() {
-    if (!url || reading || (app && !enabled) || (!app && error)) return;
-    const { signal } = request.current;
-    setReading(true);
+  function cancel(reason) {
+    operation.current?.abort();
+    operation.current = null;
+    setPending("");
+    setError(reason);
+  }
+
+  function ask(summary = false) {
+    const prompt = summary ? t("请总结这份文档的要点。", "Summarize the key points of this document.") : answered ? "" : question;
+    setText(url + "\n" + prompt);
+    setResult(null);
     setError("");
+    requestAnimationFrame(() => {
+      const editor = input.current;
+      editor?.focus();
+      editor?.setSelectionRange(editor.value.length, editor.value.length);
+    });
+  }
+
+  async function submit(mode) {
+    const analyze = mode === "analyze";
+    if (!url || operation.current || (app && !enabled) || (!app && error) || (analyze && !canAnalyze)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    operation.current = controller;
+    const timer = setTimeout(() => cancel(t("请求超时，请重试。", "Request timed out. Try again.")), 125000);
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    setPending(mode);
+    setError("");
+    // Media and file consent applies to this analysis only, even on failure.
+    if (analyze) {
+      setFiles(null);
+      setIncludeMedia(false);
+    }
     try {
       // Enter can arrive immediately after a paste, while the app is loading.
       const binding = app || await status.current;
       if (signal.aborted || !binding?.configured || !binding.enabled) return;
-      const value = await api(endpoint + "/read", {
-        ...privateRequest, signal, method: "POST", body: JSON.stringify({ url, ownerUserId: binding.ownerUserId, version: binding.version }),
+      const body = { url, ownerUserId: binding.ownerUserId, version: binding.version };
+      if (analyze) {
+        const { projectId, runnerId, workspaceRunId, sandbox } = context;
+        Object.assign(body, { question, projectId, runnerId, workspaceRunId: paths.length ? workspaceRunId : "", sandbox, model, includeMedia, paths });
+      }
+      const value = await api(endpoint + "/" + mode, {
+        ...privateRequest, signal, method: "POST", body: JSON.stringify(body),
       });
       if (signal.aborted) return;
       if (!sameOwner(value, user) || value.appId !== binding.appId || value.version !== binding.version) return onClose();
+      if (analyze && (value.model !== model || value.driver !== context.sandbox ||
+        typeof value.answer !== "string" || !value.answer.trim() || !value.requestId)) {
+        setError(t("无法核对分析结果，请重试。", "Could not verify this response. Try again."));
+        return;
+      }
       setResult(value);
     } catch (err) {
       if (signal.aborted) return;
       if (stale(err)) return onClose();
       setError(err.message);
     } finally {
-      if (!signal.aborted) setReading(false);
+      clearTimeout(timer);
+      if (operation.current === controller) {
+        operation.current = null;
+        setPending("");
+      }
     }
   }
 
@@ -208,7 +277,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, on
             : !app.configured ? t("你还没有绑定飞书应用", "No Feishu app connected")
             : !enabled ? t("飞书应用已停用", "Feishu app disabled")
             : <>{t("应用身份", "App identity")} · <span data-i18n-skip="">{app.appId}</span> · {t("只读", "Read-only")}</>}</strong>
-          <small>{t("仅自己可见，不写入会话或发送给模型。", "Private to you. Never sent to chat or the model.")}</small>
+          <small>{t("仅自己可见，不写入会话或草稿。", "Private to you. Not saved in chat or drafts.")}</small>
         </div>
         {app && (enabled ?
           <button className="feishu-action" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -226,45 +295,103 @@ export default function FeishuReader({ initialText, caret, user, projectName, on
         <div>{t("所有项目自动使用你的应用。仅按应用已有权限读取当前链接和内嵌内容。", "Your app applies to all projects. Only this link and its embedded content are read, within existing permissions.")}</div>
       </div>}
       {result ? (
-        <div ref={output} className="feishu-result" tabIndex={0} role="region" aria-label={t("飞书原文", "Feishu document")}>
-          <header>
-            <strong data-i18n-skip="">{result.title || t("飞书文档", "Feishu document")}</strong>
-            <small role="status" className={result.partial ? "feishu-warning" : ""}>
-              {result.partial ? t("部分内容未读取", "Partially read") : t("读取完成", "Read complete")}
-            </small>
-          </header>
-          <DocumentText text={result.text || ""} />
-          {!!result.items?.length && <ul>{result.items.map((item, index) => (
-            <DocumentItem key={index} {...{ item, index, url, onClose }} version={result.version} ownerUserId={app.ownerUserId} />
-          ))}</ul>}
-        </div>
+        <>
+          <div ref={output} className="feishu-result" tabIndex={0} role="region"
+            aria-label={answered ? t("私有分析结果", "Private analysis") : t("飞书原文", "Feishu document")}>
+            <header>
+              <strong data-i18n-skip="">{answered ? t("私有分析结果", "Private analysis") : result.title || t("飞书文档", "Feishu document")}</strong>
+              <small role="status" className={result.partial ? "feishu-warning" : ""}>
+                {result.partial ? t("部分内容未读取", "Partially read") : answered ? t("分析完成", "Analysis complete") : t("读取完成", "Read complete")}
+              </small>
+            </header>
+            {answered && <small data-i18n-skip="">{result.model} · {environmentLabel(context)}</small>}
+            {result.warnings?.map((warning, i) => <small key={i} className="feishu-warning" data-i18n-skip="">{warning}</small>)}
+            <DocumentText text={answered ? result.answer : result.text || ""} />
+            {!!result.items?.length && <ul>{result.items.map((item, index) => (
+              <DocumentItem key={index} {...{ item, index, url, onClose }} version={result.version} ownerUserId={app.ownerUserId} />
+            ))}</ul>}
+          </div>
+          <footer className="feishu-actions">
+            {context.unavailable && <small>{context.unavailable}</small>}
+            <button type="button" className="feishu-action" disabled={!!context.unavailable} onClick={() => ask()}>{t("提问", "Ask a question")}</button>
+            <button type="button" className="feishu-action" disabled={!!context.unavailable} onClick={() => ask(true)}>{t("总结文档", "Summarize")}</button>
+          </footer>
+        </>
       ) : (
         <>
-          <textarea ref={input} rows={3} aria-label={t("飞书链接", "Feishu link")} value={text} readOnly={reading}
+          <textarea ref={input} rows={3} aria-label={t("飞书链接", "Feishu link")} value={text} readOnly={!!pending}
             autoComplete="off" spellCheck={false}
             onChange={(event) => {
-              if (!event.target.value) return onClose();
-              setText(event.target.value);
+              const next = event.target.value;
+              if (!next) return onClose();
+              if (feishuDocumentURL(next) !== url) {
+                setIncludeMedia(false);
+                setFiles(null);
+              }
+              setText(next);
               if (app) setError("");
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                void read();
+                void submit(event.ctrlKey || event.metaKey ? "analyze" : "read");
               }
             }} />
+          {enabled && url && !pending && (
+            <div className="feishu-analysis">
+              {context.unavailable ? <small>{context.unavailable}</small> : (
+                <>
+                  <div className="feishu-target">
+                    <HarnessSelect ariaLabel={t("本次个人模型", "Personal model")} options={context.options}
+                      value={model} placeholder={t("选择个人模型", "Choose a personal model")}
+                      onChange={(e) => setModelChoice(e.target.value)} />
+                    <small data-i18n-skip="">{projectName} · {environmentLabel(context)}</small>
+                  </div>
+                  <div className="feishu-options">
+                    <button type="button" className="feishu-action" aria-pressed={includeMedia}
+                      onClick={() => setIncludeMedia(!includeMedia)}>
+                      <HarnessIcon name={includeMedia ? "check" : "image"} size={14} />
+                      {t("分析图片和文本附件", "Include images and text files")}
+                    </button>
+                    {context.workspaceRunId && <button type="button" className="feishu-action" aria-expanded={files !== null}
+                      onClick={() => setFiles(files === null ? "" : null)}>
+                      <HarnessIcon name="paperclip" size={14} />
+                      {t("添加项目代码", "Add project files")}
+                    </button>}
+                  </div>
+                  {files !== null && <>
+                    <textarea className="feishu-paths" rows={2} value={files} onChange={(e) => setFiles(e.target.value)}
+                      autoComplete="off" spellCheck={false} aria-label={t("项目文件路径", "Project file paths")}
+                      placeholder={t("工作区相对路径，每行一个，最多 5 个文件", "Up to 5 workspace-relative file paths, one per line")} />
+                    {pathError && <small role="alert">{pathError}</small>}
+                  </>}
+                  <small>{t("私有分析会把问题、文档和本次所选的可读资料交给模型提供方。数据留存规则由提供方决定。", "Analysis sends your question, document and selected accessible files to the model provider. Its data retention policy applies.")}</small>
+                </>
+              )}
+            </div>
+          )}
           {error && <div role="alert">{error}</div>}
-          <footer className="composer-toolbar">
-            <small>{!url ? t("请仅提供一个飞书云文档、知识库或电子表格的 HTTPS 链接。", "Enter one Feishu HTTPS link to a Docx, Wiki or Sheet.")
-              : reading ? t("正在读取原文…", "Reading…")
-              : enabled ? t("只读取链接，不处理附带的提问。", "Only the link is read. Questions are not processed.")
+          <footer className="feishu-actions">
+            <small role="status">{!url ? t("请仅提供一个飞书云文档、知识库或电子表格的 HTTPS 链接。", "Enter one Feishu HTTPS link to a Docx, Wiki or Sheet.")
+              : pending === "analyze" ? t("正在私有分析…", "Analyzing privately…")
+              : pending === "read" ? t("正在读取原文…", "Reading…")
+              : enabled ? context.unavailable ? t("预览不调用模型。", "Preview skips the model.")
+                : question ? t("Ctrl / ⌘ + Enter 分析", "Ctrl / ⌘ + Enter to analyze") : t("在链接旁输入问题", "Add a question next to the link")
               : app ? t("请在个人配置中绑定并启用应用。", "Connect and enable your app in personal settings.")
               : !error && t("正在检查应用…", "Checking your app…")}</small>
-            <span className="toolbar-spacer" />
-            <button className="send-button" type="button" aria-label={t("私有读取", "Read privately")}
-              disabled={!enabled || !url || reading} onClick={read}>
-              <HarnessIcon name="chat-send" size={20} />
-            </button>
+            {pending ? (
+              <button className="feishu-action" type="button" onClick={() => cancel(t("已取消。", "Canceled."))}>{t("取消", "Cancel")}</button>
+            ) : (
+              <>
+                {enabled && url && !question && !context.unavailable &&
+                  <button type="button" className="feishu-action" onClick={() => ask(true)}>{t("总结文档", "Summarize")}</button>}
+                <button className="feishu-action" type="button" aria-label={t("私有读取", "Read privately")}
+                  disabled={!enabled || !url} onClick={() => submit("read")}>{t("预览原文", "Preview")}</button>
+                {enabled && url &&
+                  <button className="feishu-action feishu-primary" type="button" aria-keyshortcuts="Control+Enter Meta+Enter"
+                    disabled={!canAnalyze} onClick={() => submit("analyze")}>{t("私有分析", "Analyze privately")}</button>}
+              </>
+            )}
           </footer>
         </>
       )}

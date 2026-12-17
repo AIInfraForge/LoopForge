@@ -1,0 +1,20 @@
+.fsl { margin-top:14px; padding:16px 20px; }
+.fsl [hidden] { display:none; }
+#fsLoopPanel { margin-top:14px; padding-top:14px; border-top:1px solid var(--hui-border); }
+#fsLoopPanel .fs-line > button:last-child { margin-left:0; }
+#fsLoopPanel .fs-line > h3:first-child { margin-right:auto; }
+.fsl-rows article { padding:14px 0; border-top:1px solid var(--hui-border-soft); }
+.fsl-rows article:last-child { padding-bottom:0; }
+.fsl-rows article:first-child, .fsl [data-loop-message]:not(:empty) { margin-top:10px; }
+.fsl-rows .fsl-question { margin:5px 0; color:var(--hui-text); white-space:pre-wrap; max-height:7em; overflow:auto; }
+.fsl-actions { margin-top:10px; }
+#fsLoopForm .fs-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#fsLoopForm .fsl-wide { grid-column:1/-1; }
+#fsLoopForm :is(textarea,select) { min-width:0; width:100%; box-sizing:border-box; font:400 13px/1.5 var(--hui-sans); }
+#fsLoopForm textarea { min-height:68px; padding:8px 10px; resize:vertical; }
+#fsLoopForm .fsl-consent { display:flex; align-items:flex-start; gap:8px; margin:12px 0; }
+#fsLoopForm input[type="checkbox"] { width:16px; height:16px; margin-top:2px; flex:none; }
+@media (max-width:600px) {
+  .fsl { padding:12px 14px; }
+  #fsLoopForm .fs-fields { grid-template-columns:minmax(0,1fr); }
+}

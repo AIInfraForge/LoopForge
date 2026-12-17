@@ -24,7 +24,7 @@ const documentData = {
   ],
 };
 const json = (value, status = 200) => ({ ok: status === 200, status, json: async () => value });
-let status, read, media;
+let status, read, media, analyze;
 const editor = () => screen.getByLabelText("消息");
 const paste = () => fireEvent.paste(editor(), {
   clipboardData: { getData: () => message, items: [{ kind: "file", getAsFile: () => new File(["file"], "x.png") }] },
@@ -34,6 +34,7 @@ const close = () => fireEvent.click(screen.getByLabelText("关闭私有阅读"))
 const ready = () => screen.findByText(/cli_test/);
 
 beforeEach(() => {
+  for (const key of Object.keys(chat)) delete chat[key];
   Object.assign(chat, {
     user: { id: 17, loginName: "owner" }, users: [], projects: [{ id: "p1", name: "项目", ownerId: 17 }],
     models: [], executors: [], executor: "codebuddy", sessions: [], session: null, activeId: null,
@@ -43,16 +44,23 @@ beforeEach(() => {
   });
   status = vi.fn(async () => json(binding));
   read = vi.fn(async () => json(documentData));
+  analyze = vi.fn(async (options) => {
+    const request = JSON.parse(options.body);
+    return json({ ...binding, requestId: "analysis-1", answer: "仅自己的答案", model: request.model, driver: request.sandbox,
+      partial: true, warnings: ["附件不可读"] });
+  });
   media = vi.fn(async () => ({ ok: true, status: 200, blob: async () => new Blob(["image"], { type: "image/png" }) }));
   vi.stubGlobal("fetch", vi.fn(async (path, options) => {
     if (path === base) return status(options);
     if (path === base + "/read") return read(options);
     if (path === base + "/media") return media(options);
+    if (path === base + "/analyze") return analyze(options);
     return json([]);
   }));
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -237,4 +245,189 @@ test("Enter immediately after paste waits for the owner check before reading", a
   fireEvent.keyDown(output, { key: "Escape" });
   expect(screen.queryByText(/私有正文/)).toBeNull();
   expect(chat.send).not.toHaveBeenCalled();
+});
+
+const model = "codex:gpt-5.5";
+function projectChat(extra = {}) {
+  Object.assign(chat, {
+    user: { ...chat.user, codexApiKeyConfigured: true, claudeCodeApiKeyConfigured: true },
+    executor: "codex", model, models: [{ id: model, engine: "codex", name: "GPT" }],
+    projectId: "p1", machinesReady: true, machines: [], defaultRunnerId: "", sandboxes: [],
+    ...extra,
+  });
+  return render(<App />);
+}
+const ask = () => fireEvent.click(screen.getByText("私有分析"));
+const shortcut = (modifier = "ctrlKey") => fireEvent.keyDown(screen.getByLabelText("飞书链接"), { key: "Enter", [modifier]: true });
+
+test("analysis is an explicit single private request with no chat history, persistence or media by default", async () => {
+  projectChat();
+  paste();
+  await ready();
+  expect(screen.getByText(/数据留存规则由提供方决定/)).toBeInTheDocument();
+  expect(screen.getByText(/项目 · LoopForge 云端 · Docker/)).toBeInTheDocument();
+  expect(screen.queryByText("添加项目代码")).toBeNull();
+  expect(analyze).not.toHaveBeenCalled();
+  ask();
+  expect(await screen.findByText("仅自己的答案")).toBeInTheDocument();
+  expect(screen.getByText("附件不可读")).toBeInTheDocument();
+  expect(screen.getByText("部分内容未读取")).toBeInTheDocument();
+  expect(JSON.parse(analyze.mock.calls[0][0].body)).toEqual({
+    ownerUserId: 17, version: 2, url, question: "请总结这份文档", projectId: "p1", runnerId: "", sandbox: "docker",
+    model, includeMedia: false, paths: [], workspaceRunId: "",
+  });
+  expect(analyze).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error" }));
+  expect(read).not.toHaveBeenCalled();
+  expect(media).not.toHaveBeenCalled();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toMatch(/Document12|仅自己的答案|请总结这份文档/);
+  close();
+  expect(editor()).toHaveValue("");
+});
+
+test("preview of a link alone offers an editable summary and requires an explicit shortcut to submit", async () => {
+  projectChat();
+  fireEvent.change(editor(), { target: { value: url } });
+  await ready();
+  expect(screen.getByText("私有分析")).toBeDisabled();
+  shortcut();
+  fireEvent.keyDown(screen.getByLabelText("飞书链接"), { key: "Enter" });
+  await screen.findByText(/私有正文/);
+  expect(analyze).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("总结文档"));
+  expect(screen.getByLabelText("飞书链接").value).toContain("请总结这份文档的要点");
+  expect(analyze).not.toHaveBeenCalled();
+  shortcut("metaKey");
+  await screen.findByText("仅自己的答案");
+  expect(analyze).toHaveBeenCalledOnce();
+  expect(JSON.parse(analyze.mock.calls[0][0].body).question).toContain("请总结这份文档的要点");
+});
+
+test("honors the locked runner, sandbox and workspace, checks path limits and scopes file consent to a single request", async () => {
+  projectChat({
+    activeId: "locked", session: { id: "locked", messages: [], workspaceRunId: "ws1", projectId: "p1",
+      executionTarget: { pool: "runner", runnerId: "mac" } },
+    machines: [{ id: "mac", ownerUserId: 17, name: "自有机器", status: "online" }], defaultRunnerId: "other",
+    workspaceExecution: { executionMode: "runner", executionRunnerId: "mac" },
+    workspaceSandbox: { id: "mac-tools", driver: "seatbelt" },
+  });
+  paste();
+  await ready();
+  expect(screen.getByText(/项目 · 自有机器 · 系统轻量隔离/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText("分析图片和文本附件"));
+  fireEvent.click(screen.getByText("添加项目代码"));
+  const paths = screen.getByLabelText("项目文件路径");
+  for (const value of ["/root/file", "../file", "a/../b", "C:\\file", "1\n2\n3\n4\n5\n6"]) {
+    fireEvent.change(paths, { target: { value } });
+    expect(screen.getByText("私有分析")).toBeDisabled();
+    shortcut();
+    expect(analyze).not.toHaveBeenCalled();
+  }
+  fireEvent.change(paths, { target: { value: "src/a.js\nREADME.md" } });
+  shortcut();
+  await screen.findByText("仅自己的答案");
+  expect(JSON.parse(analyze.mock.calls[0][0].body)).toMatchObject({
+    runnerId: "mac", workspaceRunId: "ws1", sandbox: "native", includeMedia: true, paths: ["src/a.js", "README.md"],
+  });
+  fireEvent.click(screen.getByText("总结文档"));
+  expect(screen.getByText("分析图片和文本附件")).toHaveAttribute("aria-pressed", "false");
+  ask();
+  await screen.findByText("仅自己的答案");
+  expect(JSON.parse(analyze.mock.calls[1][0].body)).toMatchObject({ workspaceRunId: "", includeMedia: false, paths: [] });
+});
+
+test.each(["shared", "machine"])("requires an explicit personal catalog choice instead of %s credentials", async (source) => {
+  const alt = "claude-code:claude-sonnet-4-6";
+  projectChat({
+    sponsored: source === "shared", modelCredentialSource: source === "shared" ? "平台共享模型" : "执行机器本机登录",
+    modelCatalog: [alt, "codex:default", "codex:unavailable", "claude-code:haiku", "codex:opus",
+      "claude-code:sonnet", "codebuddy:shared", "cursor:pro", "gpt-5", "agy:gemini-2.5-flash"].map((id) => ({ id, unavailable: id === "codex:unavailable" })),
+  });
+  paste();
+  await ready();
+  expect(screen.getByText("私有分析")).toBeDisabled();
+  shortcut();
+  expect(analyze).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("选择个人模型"));
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(1);
+  expect(options[0]).toHaveTextContent(alt);
+  fireEvent.click(options[0]);
+  ask();
+  await screen.findByText("仅自己的答案");
+  expect(JSON.parse(analyze.mock.calls[0][0].body).model).toBe(alt);
+});
+
+test.each([
+  { projectId: "" }, { session: { shared: true, messages: [] } }, { machinesReady: false },
+  { defaultRunnerId: "shared", machines: [{ id: "shared", ownerUserId: 34, status: "online" }] },
+  { defaultRunnerId: "mine", machines: [{ id: "mine", ownerUserId: 17, sharedProjectIds: ["p2"], status: "online" }] },
+  { defaultRunnerId: "offline", machines: [{ id: "offline", ownerUserId: 17, status: "offline" }] },
+])("never analyzes an unavailable execution context, but keeps preview available", async (extra) => {
+  projectChat(extra);
+  paste();
+  await ready();
+  shortcut();
+  expect(analyze).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("私有读取")).toBeEnabled();
+});
+
+test.each(["cancel", "owner", "project", "environment", "disable", "timeout"])("ignores late analysis after %s", async (what) => {
+  let finish;
+  analyze.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const view = projectChat();
+  paste();
+  await ready();
+  if (what === "timeout") vi.useFakeTimers();
+  ask();
+  if (what === "cancel") fireEvent.click(screen.getByText("取消"));
+  if (what === "owner") chat.user = { id: 91 };
+  if (what === "project") chat.projectId = "p2";
+  if (what === "environment") chat.defaultRunnerId = "other";
+  if (what === "disable") fireEvent(window, new StorageEvent("storage", { key: "agentflow.feishu-app-changed" }));
+  if (what === "timeout") {
+    act(() => vi.advanceTimersByTime(125000));
+    expect(screen.getByRole("alert")).toHaveTextContent("请求超时");
+  }
+  view.rerender(<App />);
+  expect(analyze.mock.calls[0][0].signal.aborted).toBe(true);
+  await act(async () => finish(json({ ...binding, requestId: "stale", model, driver: "docker", answer: "迟到的结果" })));
+  expect(screen.queryByText("迟到的结果")).toBeNull();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("denied or mismatched answers cannot replace the current private context", async () => {
+  projectChat();
+  paste();
+  await ready();
+  analyze.mockResolvedValueOnce(json({ error: "访问已撤销" }, 403));
+  ask();
+  expect(await screen.findByRole("alert")).toHaveTextContent("访问已撤销");
+  analyze.mockResolvedValueOnce(json({ ...binding, requestId: "unknown", model, driver: "native", answer: "错误环境" }));
+  ask();
+  await screen.findByText(/无法核对分析结果/);
+  expect(screen.queryByText("错误环境")).toBeNull();
+  analyze.mockResolvedValueOnce(json({ ...binding, version: 3, requestId: "old", model, driver: "docker", answer: "旧版本" }));
+  ask();
+  await screen.findByLabelText("消息");
+  expect(screen.queryByText("旧版本")).toBeNull();
+});
+
+test("English analysis discloses the provider and respects a selected native sandbox without a workspace", async () => {
+  const lang = document.documentElement.dataset.lang;
+  document.documentElement.dataset.lang = "en";
+  try {
+    projectChat({ sandboxProfileId: "linux", sandboxes: [{ id: "linux", driver: "bwrap", projectId: "p1" }] });
+    paste();
+    await ready();
+    expect(screen.getByText(/Its data retention policy applies/)).toBeInTheDocument();
+    expect(screen.getByText(/Native sandbox/)).toBeInTheDocument();
+    expect(screen.queryByText("Add project files")).toBeNull();
+    fireEvent.click(screen.getByText("Analyze privately"));
+    await screen.findByText("仅自己的答案");
+    expect(JSON.parse(analyze.mock.calls[0][0].body)).toMatchObject({ sandbox: "native", paths: [], workspaceRunId: "" });
+  } finally {
+    if (lang == null) delete document.documentElement.dataset.lang;
+    else document.documentElement.dataset.lang = lang;
+  }
 });

@@ -69,6 +69,7 @@ import { unreadReply, useReadReplies } from "./session-unread.js";
 import ReferenceInput from "./ReferenceInput";
 import FeishuReader from "./FeishuReader";
 import { hasFeishuLink } from "./feishu-link";
+import { feishuContext } from "./feishu-analysis";
 import Participants, { Avatar, authorFor } from "./Participants";
 import IssueContext from "./IssueContext";
 import { insertMention } from "./mentions.js";
@@ -2900,7 +2901,7 @@ export default function App() {
                 />
                 {privateReading ? (
                   <FeishuReader key={readerScope} initialText={feishuDraft.initialText}
-                    caret={feishuDraft.caret} user={chat.user} projectName={projectName} onClose={closeReader} />
+                    caret={feishuDraft.caret} context={feishuContext(chat)} user={chat.user} projectName={projectName} onClose={closeReader} />
                 ) : (
                 <div className="composer">
                   {attachments.length || pendingAttachments.length ? (

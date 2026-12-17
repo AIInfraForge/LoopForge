@@ -42,8 +42,6 @@
 }
 .feishu-action:hover { background: var(--hover); }
 .feishu-access { margin: 10px 6px; }
-.feishu-reader .composer-toolbar { padding: 0 4px; gap: 6px; }
-.feishu-reader .send-button { flex: none; }
 .feishu-reader .feishu-result {
   margin: 12px 4px 0;
   padding: 0 4px;
@@ -66,4 +64,57 @@
   .feishu-banner .feishu-action { order: 1; margin: 2px 0 0 26px; }
   .feishu-banner .feishu-identity { flex-basis: calc(100% - 64px); }
   .feishu-result header, .feishu-item { gap: 6px; }
+}
+.feishu-analysis {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 4px;
+  border-block: 1px solid var(--line);
+}
+.feishu-target, .feishu-actions, .feishu-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.feishu-target { min-width: 0; }
+.feishu-target .harness-select { flex: 0 1 280px; }
+.feishu-target small { flex: 1 1 130px; }
+.feishu-actions { justify-content: flex-end; padding: 10px 4px 0; }
+.feishu-actions small { flex: 1 1 126px; }
+.feishu-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.feishu-action:is([aria-pressed="true"], [aria-expanded="true"]) {
+  color: var(--hui-accent);
+  background: var(--hui-accent-soft);
+  border-color: color-mix(in srgb, var(--hui-accent) 35%, var(--line));
+}
+.feishu-action.feishu-primary {
+  color: var(--hui-on-accent);
+  background: var(--hui-accent);
+  border-color: var(--hui-accent);
+}
+.feishu-action.feishu-primary:hover:not(:disabled) { background: var(--hui-accent-hover); }
+.feishu-action:disabled { cursor: not-allowed; opacity: .5; }
+.feishu-reader textarea.feishu-paths {
+  min-height: 58px;
+  padding: 8px;
+  font: 13px/1.55 var(--hui-mono);
+  border: 1px solid var(--hui-border-strong);
+  border-radius: 8px;
+}
+.feishu-reader textarea.feishu-paths:focus { border-color: var(--hui-accent); }
+.feishu-reader .feishu-result:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--hui-accent) 40%, transparent);
+  border-radius: 8px;
+}
+@container (max-width: 430px) {
+  .feishu-actions, .feishu-options { gap: 6px; }
+  .feishu-target .harness-select, .feishu-actions > small { flex-basis: 100%; }
+  .feishu-action { padding-inline: 8px; }
 }

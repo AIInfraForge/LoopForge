@@ -1820,6 +1820,7 @@ export function useChat() {
       if(currentId.current===id){sessionRef.current=saved;setSession(saved)}
     },
     models: executorModels,
+    modelCatalog: models,
     modelCredentialSource,
     canEnterCustomModel,
     executor,

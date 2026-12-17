@@ -98,6 +98,85 @@ window.FeishuApp = (() => {
       default: return fallback;
     }
   }
+  function mountAudit({root, request, owner, active}) {
+    const box = document.createElement('details');
+    box.id = 'fsAudit';
+    box.className = 'fs-card';
+    box.innerHTML = `<summary><strong>${lfT('近期操作','Recent activity')}</strong>
+      <span class="fs-note">${lfT('仅本人可见 · 最近 50 条 · 保留 30 天','Only you · Last 50 events · Retained for 30 days')}</span></summary>
+      <div class="fs-audit-events"></div>`;
+    root.append(box);
+    const list = box.querySelector('.fs-audit-events');
+    async function load() {
+      // Every expansion gets a new node. A late reply cannot repopulate a
+      // collapsed, replaced or freshly reopened list in the same account.
+      const pending = document.createElement('p');
+      pending.setAttribute('role','status');
+      pending.textContent = lfT('正在加载操作记录…','Loading activity…');
+      list.replaceChildren(pending);
+      const data = await request('/audit', {silent:true}).catch(() => null);
+      if (!active() || !box.open || !pending.isConnected) return;
+      if (data && data.ownerUserId !== owner) return invalidateView();
+      if (!Array.isArray(data?.events)) {
+        list.innerHTML = `<div class="fs-line"><span role="alert">${lfT('无法获取操作记录。','Could not load activity.')}</span>
+          <button type="button" class="button small">${lfT('重试','Retry')}</button></div>`;
+        list.querySelector('button').onclick = load;
+        return;
+      }
+      const events = data.events.slice(0,50).filter(event => event && typeof event.success === 'boolean');
+      if (!events.length) {
+        pending.textContent = lfT('最近 30 天暂无操作记录。','No activity in the last 30 days.');
+        return;
+      }
+      list.innerHTML = auditRows(events);
+    }
+    box.ontoggle = () => {
+      if (box.open && active() && box.isConnected) load();
+      else list.replaceChildren();
+    };
+  }
+
+  // Only known labels, bounded numbers and opaque identifiers are displayed.
+  function auditRows(events) {
+    const actions = {
+      test:lfT('测试连接','Test connection'), bind:lfT('绑定应用','Connect app'), rotate:lfT('更换密钥','Replace secret'),
+      enable:lfT('启用应用','Enable app'), disable:lfT('停用应用','Disable app'), read:lfT('读取文档','Read document'),
+      media:lfT('获取图片或附件','Fetch media'), catalog:lfT('浏览知识空间','Browse spaces'),
+      'runner-check':lfT('检查执行环境','Check isolation'), analyze:lfT('私有分析','Private analysis'),
+      'loop-create':lfT('创建定时 LOOP','Create schedule'), 'loop-stop':lfT('停止定时 LOOP','Stop schedule'),
+      'loop-delete':lfT('删除定时 LOOP','Delete schedule'), 'loop-result':lfT('查看 LOOP 结果','View LOOP result'),
+    };
+    const stages = {
+      authorize:lfT('权限校验','Authorization'), isolation:lfT('环境隔离','Isolation'), read:lfT('读取资料','Reading'),
+      model:lfT('模型分析','Model analysis'), delivery:lfT('交付结果','Delivery'), complete:lfT('完成','Complete'),
+    };
+    const hashes = {
+      appHash:lfT('应用哈希','App hash'), projectHash:lfT('项目哈希','Project hash'),
+      resourceHash:lfT('资源哈希','Resource hash'), runnerHash:lfT('机器哈希','Runner hash'),
+    };
+    const date = new Intl.DateTimeFormat(lfT('zh-CN','en-US'), {dateStyle:'medium',timeStyle:'medium'});
+    const field = (label, value) => value ? `<dt>${label}</dt><dd>${escapeHTML(value)}</dd>` : '';
+    return events.map(event => {
+      const time = Number.isSafeInteger(event.createdUs) && event.createdUs > 0 ? new Date(Math.floor(event.createdUs/1000)) : null;
+      const action = Object.hasOwn(actions,event.action) ? actions[event.action] : lfT('其他操作','Other activity');
+      const stage = Object.hasOwn(stages,event.stage) ? stages[event.stage] : '';
+      const source = event.source === 'loop' ? lfT('定时 LOOP','Scheduled LOOP') : event.source === 'browser' ? lfT('浏览器','Browser') : '';
+      const sandbox = event.sandbox === 'docker' ? 'Docker' : event.sandbox === 'native' ? lfT('系统轻量隔离','Native isolation') : '';
+      return `<details class="fs-audit-event">
+        <summary><span>${action}</span>${time ? `<time datetime="${time.toISOString()}">${date.format(time)}</time>` : '<time>—</time>'}
+          <span class="hui-badge" data-size="sm" data-tone="${event.success?'success':'error'}">${event.success?lfT('成功','Success'):lfT('失败','Failed')}</span></summary>
+        <dl>
+          ${field(lfT('来源','Source'),source)}
+          ${field(lfT('阶段','Stage'),stage)}
+          ${field(lfT('隔离方式','Isolation'),sandbox)}
+          ${Number.isSafeInteger(event.version) && event.version > 0 ? field(lfT('应用版本','App version'),event.version) : ''}
+          ${Object.entries(hashes).map(([key,label]) => /^[0-9a-f]{16}$/i.test(event[key]) ? field(label,event[key]) : '').join('')}
+          ${/^[a-z2-7]{26}$/i.test(event.id) ? field(lfT('事件 ID','Event ID'),event.id) : ''}
+        </dl>
+      </details>`;
+    }).join('');
+  }
+
   function settings(ctx, status, editing = !status.configured) {
     const {root, owner, request, active} = ctx;
     const {configured, enabled, version, appId} = status;
@@ -143,6 +222,7 @@ window.FeishuApp = (() => {
     </section>`;
     const find = selector => root.querySelector(selector);
     const message = find('.fs-status');
+    mountAudit(ctx);
     function show(text, error = false) {
       message.textContent = text;
       message.classList.toggle('fs-error', error);
@@ -170,6 +250,7 @@ window.FeishuApp = (() => {
       }
     }
     if (!editing) {
+      window.FeishuLoops?.mount(ctx, status);
       find('#fsRotate').onclick = () => settings(ctx, status, true);
       if (enabled) find('#fsOpenReader').onclick = () => switchView('knowledge');
       find('#fsToggle').onclick = async () => {
@@ -327,6 +408,7 @@ window.FeishuApp = (() => {
       return false;
     }
     const browse = root.querySelector('#fsBrowse');
+    window.FeishuLoops?.mount(ctx, status, () => input.value);
     const closeCatalog = mountCatalog(ctx, status, accept, url => {
       if (button.disabled) return;
       input.value = url;

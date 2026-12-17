@@ -19,6 +19,7 @@ import (
 	"agentflow/internal/config"
 	"agentflow/internal/credcrypt"
 	"agentflow/internal/engine"
+	"agentflow/internal/feishutls"
 	"agentflow/internal/httpapi"
 	"agentflow/internal/managedcli"
 	"agentflow/internal/notification"
@@ -361,6 +362,11 @@ func main() {
 	}
 	serve := func() error { return srv.Serve(mainLn) }
 	if role != "worker" && *tlsCert != "" && *tlsKey != "" {
+		tlsConfig, err := feishutls.ServerConfig()
+		if err != nil {
+			log.Print("飞书 Runner 客户端 CA 校验失败，已禁用远程飞书通道")
+		}
+		srv.TLSConfig = tlsConfig
 		log.Printf("LoopForge %s listening on https://%s", role, displayAddr)
 		serve = func() error { return srv.ServeTLS(mainLn, *tlsCert, *tlsKey) }
 	} else {

@@ -120,6 +120,9 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	if d.updateReady.Load() {
 		return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "Runner 即将重启，请稍后重试"}
 	}
+	if request.Operation == domain.RunnerWorkspaceOperationFeishuCLI {
+		return d.feishuCLI(ctx, request.Feishu)
+	}
 	if request.Operation == domain.RunnerWorkspaceOperationRootSettings {
 		return d.workspaceRootSettings(ctx, request.WorkspaceRootSettings)
 	}

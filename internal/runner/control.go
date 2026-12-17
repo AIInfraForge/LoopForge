@@ -52,7 +52,8 @@ func (d *Daemon) controlLoop(ctx context.Context) {
 	backoff := controlReconnectMin
 	for ctx.Err() == nil {
 		previewConnection := rand.Text()
-		conn, err := d.client.openControl(ctx, previewConnection)
+		connectionCtx := newFeishuSession(ctx, d.client.base)
+		conn, err := d.client.openControl(connectionCtx, previewConnection)
 		if err != nil {
 			log.Printf("control websocket connect: %v", err)
 			if errors.Is(err, ErrUnauthorized) {
@@ -83,7 +84,7 @@ func (d *Daemon) controlLoop(ctx context.Context) {
 					d.previewLoop(previewCtx, previewConnection)
 				}()
 			}
-			err = d.readControls(ctx, conn)
+			err = d.readControls(connectionCtx, conn)
 			stopPreview()
 			if previewDone != nil {
 				<-previewDone
@@ -101,6 +102,9 @@ func (d *Daemon) controlLoop(ctx context.Context) {
 }
 
 func (d *Daemon) readControls(daemonCtx context.Context, conn *websocket.Conn) error {
+	if !secureFeishuSocket(conn.UnderlyingConn()) {
+		daemonCtx = context.WithValue(daemonCtx, feishuSessionKey{}, "")
+	}
 	ctx, cancel := context.WithCancel(daemonCtx)
 	var requests sync.WaitGroup
 	var workspaceCancelMu sync.Mutex

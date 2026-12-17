@@ -17,7 +17,7 @@ func serverCredentialEnvironmentEntry(entry string) bool {
 	key = strings.ToUpper(strings.TrimSpace(key))
 	return key == credcrypt.EnvKeys || key == "AGENTFLOW_PROJECT_CREDENTIAL_KEY" ||
 		strings.HasPrefix(key, "LARKSUITE_") || strings.HasPrefix(key, "LARK_") ||
-		strings.HasPrefix(key, "FEISHU_") || strings.HasPrefix(key, "LOOPFORGE_OAUTH_FEISHU_") ||
+		strings.HasPrefix(key, "LOOPFORGE_LARK_") || strings.HasPrefix(key, "FEISHU_") || strings.HasPrefix(key, "LOOPFORGE_OAUTH_FEISHU_") ||
 		strings.HasPrefix(key, "LOOPFORGE_FEISHU_") || strings.HasPrefix(key, "AGENTFLOW_FEISHU_")
 }
 
@@ -53,6 +53,10 @@ func hostLarkPaths() []string {
 	}
 	if dir := os.Getenv("LARKSUITE_CLI_DATA_DIR"); dir != "" {
 		paths = append(paths, filepath.Join(dir, "lark-cli"))
+	}
+	// The optional Runner mTLS key is a host credential as well.
+	if key := os.Getenv("LOOPFORGE_FEISHU_RUNNER_KEY"); filepath.IsAbs(key) {
+		paths = append(paths, key)
 	}
 	return paths
 }

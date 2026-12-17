@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/feishutls"
 	"agentflow/internal/preview"
 
 	"github.com/gorilla/websocket"
@@ -297,6 +298,9 @@ func (c *Client) OpenControl(ctx context.Context) (*websocket.Conn, error) {
 func (c *Client) openControl(ctx context.Context, previewConnection string) (*websocket.Conn, error) {
 	header := http.Header{}
 	header.Set(domain.RunnerSSHHostKeyProbeHeader, "1")
+	if session := feishuSession(ctx); session != "" {
+		header.Set(domain.RunnerFeishuHeader, session)
+	}
 	header.Set(domain.RunnerDockerSandboxLimitsHeader, "1")
 	header.Set(domain.RunnerPrivilegedSandboxHeader, "1")
 	if previewConnection != "" {
@@ -323,7 +327,18 @@ func (c *Client) openSocket(ctx context.Context, resource string, header http.He
 	if session := c.sessionToken(); session != "" {
 		header.Set("Authorization", "Bearer "+session)
 	}
-	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, u.String(), header)
+	dialer := *websocket.DefaultDialer
+	if resource == "/runners/connect" && u.Scheme == "wss" && header.Get(domain.RunnerFeishuHeader) != "" {
+		config, err := feishutls.RunnerConfig(dialer.TLSClientConfig, u.Hostname())
+		if err != nil {
+			// Keep ordinary Runner controls available without advertising
+			// a Feishu session when the configured key cannot be used.
+			header.Del(domain.RunnerFeishuHeader)
+		} else {
+			dialer.TLSClientConfig = config
+		}
+	}
+	conn, resp, err := dialer.DialContext(ctx, u.String(), header)
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()

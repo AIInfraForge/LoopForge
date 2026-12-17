@@ -585,6 +585,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	// --- asset evolution（进化中心）---
 	registerEvolutionRoutes(g, api.evolution)
 
+	api.feishu.controls = runnerControls
 	api.feishu.register(g)
 
 	// --- knowledge connectors (per-user read-only sources) ---
@@ -802,6 +803,9 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	})
 	if startBackground != nil {
 		startBackground(asst, api.runs)
+		if bg != nil && bg.sopDetectionContext != nil {
+			runAfterGate(bg.gate(), func() { go api.feishu.runLoops(bg.sopDetectionContext) })
+		}
 	}
 	return g
 }

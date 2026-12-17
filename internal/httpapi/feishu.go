@@ -27,6 +27,9 @@ import (
 // this API, never the model's local invoker, CLI environment or runner token.
 type feishuHandlers struct {
 	*deps
+	controls     *runnerControlHub
+	launch       func(context.Context, int64, string, string, []byte) ([]byte, error)
+	model        func(context.Context, domain.User, string, feishuModelInput) (string, []string, error)
 	client       feishuClient
 	slots        chan struct{}
 	verification *passwordLimiter
@@ -40,13 +43,19 @@ type feishuClient interface {
 }
 
 func newFeishuHandlers(d *deps) *feishuHandlers {
-	return &feishuHandlers{deps: d, client: feishu.NewClient(), slots: make(chan struct{}, 12), verification: newPasswordLimiter()}
+	h := &feishuHandlers{deps: d, client: feishu.NewClient(), slots: make(chan struct{}, 12), verification: newPasswordLimiter(), model: runFeishuModel}
+	h.launch = h.runFeishuCLI
+	return h
 }
 
 func (h *feishuHandlers) register(r gin.IRouter) {
 	g := r.Group("/api/me/feishu-app")
+	g.GET("/audit", h.recentAudit)
 	g.GET("", h.status)
 	g.POST("/test", h.test)
+	g.POST("/analyze", h.analyze)
+	h.registerRunnerChecks(g)
+	h.registerLoops(g)
 	g.PUT("", h.commit(false))
 	g.POST("/rotate", h.commit(true))
 	g.POST("/enable", h.toggle(true))
@@ -66,6 +75,9 @@ func sweepFeishuReservations(ctx context.Context, store *repo.FeishuRepo) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if err := store.SweepFeishuAudit(); err != nil {
+				log.Print("feishu audit cleanup failed")
+			}
 			if err := store.CleanupFeishuReservations(); err != nil {
 				log.Print("feishu verification cleanup failed")
 			}
@@ -186,7 +198,10 @@ type feishuOwner struct {
 }
 
 func feishuInput(c *gin.Context, actor feishuActor, dst any, owner *feishuOwner) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 8192))
+	return feishuBoundedInput(c, actor, dst, owner, 8192)
+}
+func feishuBoundedInput(c *gin.Context, actor feishuActor, dst any, owner *feishuOwner, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	dec.DisallowUnknownFields()
 	if dec.Decode(dst) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		feishuError(c, 400, "feishu_input", "飞书请求格式不正确。")
@@ -255,6 +270,9 @@ func (h *feishuHandlers) test(c *gin.Context) {
 		feishuError(c, 400, "feishu_input", "请填写同一企业自建应用的 App ID 和 App Secret。")
 		return
 	}
+	event := newFeishuAudit(actor.id, "test")
+	event.AppHash, event.Version = feishuAuditHash(input.AppID), input.Version
+	defer h.finishAudit(c, &event)
 	if !h.verification.allow(fmt.Sprint(actor.id)) {
 		feishuError(c, 429, "feishu_busy", "连接测试过于频繁，请稍后重试。")
 		return
@@ -307,11 +325,17 @@ func (h *feishuHandlers) commit(rotate bool) gin.HandlerFunc {
 		if !feishuInput(c, actor, &input, &input.feishuOwner) {
 			return
 		}
+		event := newFeishuAudit(actor.id, "bind")
+		if rotate {
+			event.Action = "rotate"
+		}
+		defer h.finishAudit(c, &event)
 		app, err := h.repo.CommitFeishuApp(actor.id, feishuHash(actor.session+"/"+input.Ticket), rotate)
 		if err != nil {
 			feishuStoreError(c, err)
 			return
 		}
+		event.AppHash, event.Version = feishuAuditHash(app.AppID), app.Version
 		log.Printf("feishu binding owner=%d version=%d rotate=%t", actor.id, app.Version, rotate)
 		feishuStatus(c, app)
 	}
@@ -330,11 +354,17 @@ func (h *feishuHandlers) toggle(enable bool) gin.HandlerFunc {
 		if !feishuInput(c, actor, &input, &input.feishuOwner) {
 			return
 		}
+		event := newFeishuAudit(actor.id, "disable")
+		if enable {
+			event.Action = "enable"
+		}
+		defer h.finishAudit(c, &event)
 		app, err := h.repo.SetFeishuAppEnabled(actor.id, input.Version, enable)
 		if err != nil {
 			feishuStoreError(c, err)
 			return
 		}
+		event.AppHash, event.Version = feishuAuditHash(app.AppID), app.Version
 		log.Printf("feishu binding owner=%d version=%d enabled=%t", actor.id, app.Version, app.Enabled)
 		feishuStatus(c, app)
 	}

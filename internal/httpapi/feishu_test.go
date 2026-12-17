@@ -61,6 +61,7 @@ func (f *fakeFeishu) Download(_ context.Context, token, child string) ([]byte, s
 }
 
 type fsTest struct {
+	handler *feishuHandlers
 	t       *testing.T
 	r       *gin.Engine
 	cookies map[int64]string
@@ -79,7 +80,7 @@ func newFSTest(t *testing.T) *fsTest {
 	t.Cleanup(func() { db.Close() })
 	d := &deps{repo: db, authClient: auth.NewClient(auth.Config{SessionSecret: "private access test"})}
 	h := newFeishuHandlers(d)
-	f := &fsTest{t: t, r: gin.New(), cookies: map[int64]string{}, client: &fakeFeishu{child: "private-media-token"}, db: db, auth: d.authClient}
+	f := &fsTest{handler: h, t: t, r: gin.New(), cookies: map[int64]string{}, client: &fakeFeishu{child: "private-media-token"}, db: db, auth: d.authClient}
 	h.client = f.client
 	h.register(f.r)
 	f.r.POST("/logout", (&authHandlers{deps: d}).authLogout)

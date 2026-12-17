@@ -102,6 +102,9 @@ func (h *feishuHandlers) read(op string) gin.HandlerFunc {
 				return
 			}
 		}
+		event := newFeishuAudit(actor.id, op)
+		event.ResourceHash, event.Stage = feishuAuditHash(req.URL), "read"
+		defer h.finishAudit(c, &event)
 		app, found, err := h.repo.FeishuAppByOwner(actor.id)
 		if err != nil {
 			feishuStoreError(c, err)
@@ -111,6 +114,7 @@ func (h *feishuHandlers) read(op string) gin.HandlerFunc {
 			feishuError(c, 403, "feishu_denied", "请先绑定并启用自己的飞书应用。")
 			return
 		}
+		event.AppHash, event.Version = feishuAuditHash(app.AppID), app.Version
 		if req.Version != app.Version {
 			if media {
 				mediaChanged(c)

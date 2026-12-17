@@ -49,6 +49,22 @@ Use `AGENTFLOW_MYSQL_DSN` for your own MySQL deployment. A fresh account command
 
 ## Container installation
 
+### Images from merged deployment PRs
+
+The [Deploy image workflow](../.github/workflows/deploy-image.yml) builds the merged commit when a pull request is merged into `deploy`. A direct push, an unmerged close or a merge into another branch does not publish an image. Use a branch in this repository as the PR source. GitHub can restrict tokens for fork PRs to read-only. Enable Actions and allow the repository to publish packages to GHCR. If the package already exists, grant this repository write access in the package's Actions settings.
+
+The workflow builds Linux amd64 and arm64 images for the platform and its browser companion. Each build publishes a candidate tagged `deploy-<full-merge-SHA>`. It checks both architectures, starts the platform by digest, checks database readiness and runs Chromium. Only a successful build of the current branch tip can move `:deploy`. A failed build can leave candidate tags in GHCR. Use the digest from a successful Actions summary to pin a known working build. The workflow leaves `:latest`, release tags and running servers unchanged.
+
+For a new installation after the first successful build, replace `owner` with the lowercase GitHub owner. For a private package, authenticate with `docker login ghcr.io` using an account with package read access and a classic token with `read:packages`. Do not store this token in the repository.
+
+```bash
+MIRROR=ghcr.io LOOPFORGE_IMAGE=ghcr.io/owner/loopforge:deploy ./start.sh
+```
+
+For an existing installation, update `LOOPFORGE_IMAGE` in the server's `.env`, review the database upgrade instructions, and run `MIRROR=ghcr.io ./start.sh pull`. If switching from a source build, remove the `COMPOSE_FILE=compose.yaml:compose.dev.yaml` override first. Pinning a prior image does not revert database migrations.
+
+### Install and update
+
 For a single-machine evaluation, start with 2 vCPUs, 4 GiB RAM and 20 GiB of free disk for the platform, database and a small checkout. Start with 4 vCPUs and 8 GiB RAM if the same host will run Docker sandboxes and Chromium. These are planning estimates. Size production hosts based on simultaneous executions, checkout size and artifact retention, and attach more execution machines as needed. The Compose installer supports Linux x86_64 and arm64 and Docker Desktop on macOS.
 
 ```bash

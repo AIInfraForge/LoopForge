@@ -1,0 +1,142 @@
+name: Deploy image
+run-name: "Build deploy image for PR #${{ github.event.pull_request.number }}"
+
+on:
+  pull_request:
+    branches: [deploy]
+    types: [closed]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      digest: ${{ steps.platform.outputs.digest }}
+      current: ${{ steps.verify.outputs.current }}
+    env:
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+
+      - name: Identify the merged revision and GHCR repository
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$MERGE_SHA" ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "image=$image"
+            echo "date=$(date -u +%F)"
+            # A retry must not replace a browser referenced by an older platform.
+            echo "browser=$image:browser-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build browser companion
+        id: browser
+        uses: docker/build-push-action@v7
+        with:
+          context: internal/runtime/browser_assets
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.browser }}
+          build-args: NPM_REGISTRY=https://registry.npmjs.org
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.MERGE_SHA }}
+          cache-from: type=gha,scope=deploy-browser
+          cache-to: type=gha,scope=deploy-browser,mode=max
+
+      - name: Build platform for the merged commit
+        id: platform
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:deploy-${{ env.MERGE_SHA }}
+          build-args: |
+            LOOPFORGE_COMMIT=${{ env.MERGE_SHA }}
+            LOOPFORGE_BUILD_DATE=${{ steps.meta.outputs.date }}
+            LOOPFORGE_BROWSER_RELEASE_IMAGE=${{ steps.meta.outputs.browser }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.MERGE_SHA }}
+          cache-from: type=gha,scope=deploy-platform
+          cache-to: type=gha,scope=deploy-platform,mode=max
+
+      - name: Verify the published digests before changing deploy
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR: ghcr.io
+          LOOPFORGE_IMAGE: ${{ steps.meta.outputs.image }}@${{ steps.platform.outputs.digest }}
+          BROWSER_IMAGE: ${{ steps.meta.outputs.image }}@${{ steps.browser.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ref in "$LOOPFORGE_IMAGE" "$BROWSER_IMAGE"; do
+            docker buildx imagetools inspect --raw "$ref" | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture]
+              | contains(["amd64","arm64"])'
+          done
+          ./start.sh -d
+          curl -fsS --retry 5 --retry-connrefused 'http://127.0.0.1:8090/api/health?ready=1' |
+            jq -e '.status == "ready"'
+          docker run --rm --entrypoint chromium "$BROWSER_IMAGE" --version
+          printf 'Verified platform for `%s`\n\n`%s`\n' "$MERGE_SHA" "$LOOPFORGE_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/deploy" --jq .object.sha)
+          if [[ "$tip" == "$MERGE_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Newer deploy revision detected. The deploy tag was left unchanged." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Only serialize the moving tag. Every merge gets its own build, even in a burst.
+  promote:
+    needs: build
+    if: needs.build.outputs.current == 'true'
+    concurrency: deploy-image-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update deploy only while this is still the branch tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/deploy" --jq .object.sha)
+          if [[ "$tip" != "$MERGE_SHA" ]]; then
+            echo "Newer deploy revision detected. The deploy tag was left unchanged." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "$IMAGE:deploy" "$IMAGE@$DIGEST"
+          printf 'Published `%s:deploy`\n\nRollback tag `%s:deploy-%s`\n' "$IMAGE" "$IMAGE" "$MERGE_SHA" >> "$GITHUB_STEP_SUMMARY"

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/runtime"
@@ -63,16 +62,12 @@ func openAssistantNativeSession(req assistantRequest, saved domain.AssistantSess
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, runtime.NewConversationStateError("创建共享会话目录", ".", err)
 	}
-	lock, err := os.OpenFile(filepath.Join(root, "session.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, locked, err := runtime.TryLockSessionFile(filepath.Join(root, "session.lock"))
 	if err != nil {
-		return nil, runtime.NewConversationStateError("打开共享会话锁", "session.lock", err)
+		return nil, err
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = lock.Close()
-		if err == syscall.EWOULDBLOCK || err == syscall.EAGAIN {
-			return nil, errAssistantNativeBusy
-		}
-		return nil, runtime.NewConversationStateError("获取共享会话锁", "session.lock", err)
+	if !locked {
+		return nil, errAssistantNativeBusy
 	}
 	native := &assistantNativeSession{root: root, lock: lock}
 	if data, err := os.ReadFile(filepath.Join(root, "session.json")); err == nil {
@@ -110,8 +105,7 @@ func openAssistantNativeSession(req assistantRequest, saved domain.AssistantSess
 
 func (n *assistantNativeSession) Close() {
 	if n != nil && n.lock != nil {
-		_ = syscall.Flock(int(n.lock.Fd()), syscall.LOCK_UN)
-		_ = n.lock.Close()
+		_ = runtime.UnlockSessionFile(n.lock)
 		n.lock = nil
 	}
 }

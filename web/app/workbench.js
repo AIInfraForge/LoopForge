@@ -1850,6 +1850,7 @@ async function renderPersonalSettings(){
   }
   host.innerHTML='<section class="credential-panel is-entering" id="credentialPanel"></section>';
   const panel=host.querySelector('#credentialPanel');
+  window.FeishuApp?.mountTabs(panel);
   bindCredentialPanel(panel);
   renderCredentialPanel();
   loadCredentialEffortCatalogs().then(()=>panel.querySelectorAll('[data-credential-catalog]').forEach(refreshCredentialCatalogEfforts));
@@ -2619,6 +2620,7 @@ function renderUserProfilePopover() {
     if (logoutBtn) {
       logoutBtn.onclick = async () => {
         try {
+          window.FeishuApp?.signedOut();
           await api('/api/auth/logout', {method: 'POST'});
           location.replace('/login.html');
         } catch (err) {

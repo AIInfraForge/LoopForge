@@ -5,13 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 // reviewSnapshot exposes only the repository's local object files
@@ -53,7 +49,8 @@ func reviewHEAD(workspace *os.Root, gitDir, common string) (string, error) {
 		return head, nil
 	}
 	ref, ok := strings.CutPrefix(head, "ref: ")
-	if !ok || !strings.HasPrefix(ref, "refs/heads/") || !filepath.IsLocal(ref) || filepath.Clean(ref) != ref || strings.ContainsAny(ref, "\x00\r\n") {
+	// Git stores slash-separated refs even on Windows.
+	if !ok || !strings.HasPrefix(ref, "refs/heads/") || !filepath.IsLocal(ref) || path.Clean(ref) != ref || strings.ContainsAny(ref, "\\\x00\r\n") {
 		return "", fmt.Errorf("invalid checkout HEAD")
 	}
 	value, err = readMetadataFile(workspace, filepath.Join(common, ref), 80)
@@ -135,7 +132,7 @@ func createReviewSnapshot(ctx context.Context, workspace *os.Root, source, targe
 }
 
 func readReviewObjectDir(workspace *os.Root, path string) ([]os.DirEntry, error) {
-	file, err := workspace.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openGitMetadata(workspace, path)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +150,7 @@ func isReviewObjectName(prefix, file string, size int) bool {
 }
 
 func snapshotReviewObject(workspace *os.Root, source, target string, remaining *int64) error {
-	file, err := workspace.OpenFile(source, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openGitMetadata(workspace, source)
 	if err != nil {
 		return err
 	}
@@ -162,11 +159,8 @@ func snapshotReviewObject(workspace *os.Root, source, target string, remaining *
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("invalid Git object file")
 	}
-	if runtime.GOOS == "linux" {
-		fdPath := "/proc/self/fd/" + strconv.FormatUint(uint64(file.Fd()), 10)
-		if err := unix.Linkat(unix.AT_FDCWD, fdPath, unix.AT_FDCWD, target, unix.AT_SYMLINK_FOLLOW); err == nil {
-			return nil
-		}
+	if tryLinkReviewObject(file, target) {
+		return nil
 	}
 	if info.Size() > *remaining {
 		return fmt.Errorf("Git object snapshot exceeds the workspace review limit")

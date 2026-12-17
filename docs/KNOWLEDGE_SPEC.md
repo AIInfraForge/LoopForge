@@ -6,7 +6,7 @@
 
 ## 1. 核心设计目标与架构红线
 
-1. **统一连接器模型**：所有知识源均抽象为用户级 `KnowledgeConnector`（归属 `owner_user_id`），支持 `obsidian`、`notion`、`siyuan`、`feishu`、`weknora`、`mcp` 六类内置连接器。
+1. **统一连接器模型**：普通连接器采用用户级 `KnowledgeConnector`（归属 `owner_user_id`），支持 `obsidian`、`notion`、`siyuan`、`weknora`、`mcp` 五类内置连接器。[飞书私有阅读](feishu-private-app.md)使用本人的独占应用，仅平台后端持有凭据。私有分析与[定时任务](feishu-private-analysis.md)校验项目访问权和个人模型，无需执行环境。仅交互分析可按次附加手选资料。
 2. **零凭据下发**：上游 API Key、Bearer Token 与 OAuth 令牌加密存储于服务端，绝不下发至前端或 Agent 运行时容器；SOP Agent 运行时仅持有绑定到 `RunID + NodeID + Attempt` 的短期 HMAC 令牌 `afkb1.`。
 3. **只读代理与写工具审批**：
    - SOP 运行时代理端点 `POST /runners/knowledge/mcp` 严格只读，任何可能修改外部状态的写工具均返回 `未开放只读工具` 错误。

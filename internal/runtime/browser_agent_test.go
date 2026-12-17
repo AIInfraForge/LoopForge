@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -18,13 +17,18 @@ import (
 )
 
 func TestReapOrphanHostBrowsersKillsBrowsersOfDeadOwners(t *testing.T) {
+	if !hostProcessGroupsAvailable {
+		t.Skip("host browser process groups unavailable")
+	}
 	t.Setenv("TMPDIR", t.TempDir())
 	dead := exec.Command("true")
 	if err := dead.Run(); err != nil {
 		t.Fatal(err)
 	}
 	orphan := exec.Command("sleep", "60")
-	orphan.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := configureProcessGroup(orphan, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := orphan.Start(); err != nil {
 		t.Fatal(err)
 	}

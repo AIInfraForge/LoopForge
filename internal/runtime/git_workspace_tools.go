@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 const dockerGitToolsMount = "/run/loopforge-git"
@@ -54,8 +53,8 @@ func ensureRunnerGitDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(owner.Uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+	uid, ok := fileOwnerID(info)
+	if !ok || int(uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("Git helper directory must be owned by the Runner: %s", dir)
 	}
 	return nil

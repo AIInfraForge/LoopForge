@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
@@ -62,7 +61,6 @@ func controlledBaseEnvironment(base []string) []string {
 		"CLAUDE_CODE_USE_BEDROCK=", "CLAUDE_CODE_USE_VERTEX=", "CLAUDE_CODE_USE_FOUNDRY=",
 		"CODEBUDDY_INTERNET_ENVIRONMENT=",
 		"AGENTFLOW_GIT_TOKEN=",
-		"AGENTFLOW_PROJECT_CREDENTIAL_KEY=",
 		"GH_TOKEN=",
 		"GITHUB_TOKEN=",
 		"AGENTFLOW_MCP_CONFIG=",
@@ -86,6 +84,9 @@ func controlledBaseEnvironment(base []string) []string {
 	}
 	filtered := make([]string, 0, len(base))
 	for _, entry := range base {
+		if serverCredentialEnvironmentEntry(entry) {
+			continue
+		}
 		drop := false
 		for _, prefix := range blocked {
 			if strings.HasPrefix(entry, prefix) {
@@ -256,6 +257,18 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 			}
 			args = append(masks, "--")
 		}
+		// The host root is bound read-only. Mask the actual targets after
+		// all other binds so read access cannot expose local CLI state.
+		for _, path := range hostLarkPaths() {
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				abs, err := filepath.Abs(path)
+				if err != nil {
+					return nil, err
+				}
+				resolved := seatbeltResolvePath(abs)
+				args = append(args[:len(args)-1], "--tmpfs", resolved, "--remount-ro", resolved, "--")
+			}
+		}
 		if command.WorkingDir != "" {
 			args = bwrapChdir(args, command.WorkingDir)
 		}
@@ -265,7 +278,7 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 		return nil, fmt.Errorf("unsupported process sandbox %q", s.driver)
 	}
 	cmd.Dir = s.workspace
-	cmd.Env = appendEnvironment(base, s.profile.Environment, command.environment, command.projectCredentialEnv)
+	cmd.Env = sandboxEnvironment(base, s.profile.Environment, command.environment, command.projectCredentialEnv)
 	// The process sandbox keeps the run workspace on the host filesystem, so
 	// git started at the workspace root needs the same discovery ceiling the
 	// local driver enforces: without it git walks up to a checkout enclosing
@@ -282,12 +295,8 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 	if command.OwnProcessGroup {
 		// A conversation CLI is stopped with its whole process group; bwrap's
 		// own PID namespace then takes every descendant down with it.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			if cmd.Process == nil {
-				return nil
-			}
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err := configureProcessGroup(cmd, true); err != nil {
+			return nil, err
 		}
 	}
 	switch s.driver {
@@ -517,6 +526,13 @@ func seatbeltProfileCommand(workspace string, requirements SandboxRequirements) 
 			fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", strconv.Quote(path))
 		}
 	}
+	// Last matching rule wins. Protect the host even when a writable
+	// workspace (or a temp directory) contains a custom CLI config path.
+	for _, path := range hostLarkPaths() {
+		for _, variant := range seatbeltPathVariants(path) {
+			fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %s))\n", strconv.Quote(variant))
+		}
+	}
 	return b.String(), nil
 }
 
@@ -715,6 +731,9 @@ func dockerAgentStateMountRequirements(requirements SandboxRequirements) ([]stri
 	}
 	var args []string
 	for _, state := range stateDirs {
+		if err := checkDockerLarkMounts(state.path); err != nil {
+			return nil, err
+		}
 		info, statErr := os.Stat(state.path)
 		if os.IsNotExist(statErr) {
 			continue
@@ -729,6 +748,9 @@ func dockerAgentStateMountRequirements(requirements SandboxRequirements) ([]stri
 		args = append(args, "--mount", "type=bind,src="+state.path+",dst="+target)
 		for _, name := range state.files {
 			stateFile := filepath.Join(filepath.Dir(state.path), name)
+			if err := checkDockerLarkMounts(stateFile); err != nil {
+				return nil, err
+			}
 			fileInfo, fileErr := os.Stat(stateFile)
 			if fileErr == nil {
 				if !fileInfo.Mode().IsRegular() {

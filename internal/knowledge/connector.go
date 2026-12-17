@@ -159,7 +159,8 @@ func DefaultRegistry() *Registry {
 	r.Register(newObsidianFactory())
 	r.Register(newNotionFactory())
 	r.Register(newSiYuanFactory())
-	r.Register(newFeishuFactory())
+	// Feishu credentials now belong exclusively to the signed-in user's
+	// private app. Never expose the legacy connector to the runtime proxy.
 	r.Register(newWeKnoraFactory())
 	r.Register(newMCPFactory())
 	return r

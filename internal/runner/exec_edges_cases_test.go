@@ -563,3 +563,27 @@ func TestCheckForUpdateInstallsVerifiedBinary(t *testing.T) {
 		t.Fatalf("body=%q ready=%v", got, d.updateReady.Load())
 	}
 }
+
+func TestHostTaskDoesNotInheritFeishuCredentials(t *testing.T) {
+	t.Setenv("LARKSUITE_CLI_APP_SECRET", "host-fixture")
+	t.Setenv("AGENTFLOW_CREDENTIAL_KEYS", "encryption-fixture")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	d := &Daemon{
+		cfg:             Config{DefaultWorkspaceRoot: t.TempDir()},
+		client:          NewClient(server.URL),
+		controls:        map[string]chan string{},
+		pendingControls: map[string]string{},
+	}
+	task := domain.RunnerTask{ID: "feishu-env"}
+	argv := []string{"/bin/sh", "-c", `test -z "$LARKSUITE_CLI_APP_SECRET$FEISHU_APP_SECRET$AGENTFLOW_CREDENTIAL_KEYS" && test "$BUILD_FLAG" = enabled`}
+	result := d.executeProcess(t.Context(), task, argv, map[string]string{
+		"FEISHU_APP_SECRET": "task-fixture",
+		"BUILD_FLAG":        "enabled",
+	})
+	if result.status != domain.RunnerTaskSuccess {
+		t.Fatalf("host task environment was not isolated: %s", result.errMsg)
+	}
+}

@@ -9,10 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
@@ -364,7 +362,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			cmd.Env = upsertProcessEnv(cmd.Env, key, value)
 		}
 	}
-	setProcessGroup(cmd)
+	cmd.Env = flowruntime.FilterTaskEnvironment(cmd.Env)
 	stdoutWriter := newLineStreamWriter("stdout", batcher)
 	stderrWriter := newLineStreamWriter("stderr", batcher)
 	cmd.Stdout = stdoutWriter
@@ -373,9 +371,11 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	// after the main executor process exits (e.g. a detached child/hook/MCP
 	// process that kept the pipe open).
 	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
+	group, err := startProcessGroup(cmd)
+	if err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("spawn %s: %v", argv[0], err)}
 	}
+	defer group.close()
 	batcher.addLine("system", fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir))
 	batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.started", Phase: "start", Message: fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir)})
 
@@ -396,7 +396,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 		select {
 		case <-processDone:
 		default:
-			terminateProcessGroup(cmd, processDone)
+			group.terminate(processDone)
 			<-processDone
 		}
 	}()
@@ -424,13 +424,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			ctxDone = nil
 			if !canceled {
 				canceled = true
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		case <-drainDeadline:
 			drainDeadline = nil
 			if !canceled {
 				stoppedAfterDrain = true
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		case <-processDone:
 			err := batcher.protocolProcessError(processErr, stoppedAfterDrain)
@@ -471,7 +471,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if stallTimeout > 0 && !canceled && !stalledOut && batcher.idleFor() >= stallTimeout {
 				stalledOut = true
 				batcher.addLine("system", fmt.Sprintf("executor produced no output for %s; stopping stalled process", stallTimeout))
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		case <-renewTicker.C:
 			if taskLeaseManaged(ctx) {
@@ -489,7 +489,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		case <-controlTicker.C:
 			controlCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -501,13 +501,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if controlErr == nil && resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		case desiredState := <-controlCh:
 			if strings.EqualFold(desiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				group.terminate(processDone)
 			}
 		}
 	}
@@ -604,45 +604,6 @@ func asExitError(err error, target **exec.ExitError) bool {
 		return true
 	}
 	return false
-}
-
-// setProcessGroup puts the CLI and all of its children into a new process
-// group so a cancel cannot leave orphaned shells or MCP servers behind.
-func setProcessGroup(cmd *exec.Cmd) {
-	if runtime.GOOS == "windows" {
-		return
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
-}
-
-// terminateProcessGroup sends SIGTERM to the whole group, waits a grace
-// period, then escalates to SIGKILL.
-// processDone belongs to the single Wait caller; termination must not reap it.
-func terminateProcessGroup(cmd *exec.Cmd, processDone <-chan struct{}) {
-	select {
-	case <-processDone:
-		return
-	default:
-	}
-	if cmd.Process == nil {
-		return
-	}
-	if runtime.GOOS == "windows" {
-		_ = cmd.Process.Kill()
-		return
-	}
-	pgid := -cmd.Process.Pid
-	_ = syscall.Kill(pgid, syscall.SIGTERM)
-	timer := time.NewTimer(cancelGrace)
-	defer timer.Stop()
-	select {
-	case <-processDone:
-	case <-timer.C:
-		_ = syscall.Kill(pgid, syscall.SIGKILL)
-	}
 }
 
 func upsertProcessEnv(env []string, key, value string) []string {

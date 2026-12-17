@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
@@ -139,8 +138,8 @@ func makePrivateDependencyCacheDirectory(path string) error {
 }
 
 func privateDependencyCacheDirectory(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid() && info.IsDir() && info.Mode().Perm() == 0700
+	uid, ok := fileOwnerID(info)
+	return ok && int(uid) == os.Geteuid() && info.IsDir() && info.Mode().Perm() == 0700
 }
 
 func (s *dockerSandbox) matchesDependencyCacheMount(source, image string) bool {

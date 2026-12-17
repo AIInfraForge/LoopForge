@@ -100,11 +100,11 @@ test('我的知识库页展示空状态与已注册连接器类型卡片', async
   assert.ok(lastCall(app, 'GET', '/api/knowledge/connectors'));
 
   const typeCards = [...document.querySelectorAll('#knowledgeRoot .kb-type-card')];
-  assert.equal(typeCards.length, 6);
+  assert.equal(typeCards.length, 5);
   assert.ok(typeCards.some((el) => el.textContent.includes('Obsidian 本地知识库')));
   assert.ok(typeCards.some((el) => el.textContent.includes('Notion 知识库')));
   assert.ok(typeCards.some((el) => el.textContent.includes('思源笔记（SiYuan）')));
-  assert.ok(typeCards.some((el) => el.textContent.includes('飞书知识库 / 云文档')));
+  assert.equal(document.querySelector('[data-kb-add-type="feishu"]'), null);
   assert.ok(typeCards.some((el) => el.textContent.includes('WeKnora 知识库')));
   assert.ok(typeCards.some((el) => el.textContent.includes('通用知识 MCP')));
 });
@@ -381,7 +381,7 @@ test('手动发起 SOP 运行弹窗支持覆盖个人知识库并在重开后重
   assert.equal(document.querySelector('#runKnowledgeRefsResetBtn').hidden, true);
 });
 
-test('前端隐藏 OAuth 入口，四大主力原生连接器卡片预填对应原生类型与字段并正常保存', async t => {
+test('前端隐藏 OAuth 入口，保留原生连接器，飞书只提供个人配置入口', async t => {
   const savedConnectors = [];
   const savedPayloads = [];
 
@@ -432,7 +432,7 @@ test('前端隐藏 OAuth 入口，四大主力原生连接器卡片预填对应�
   for (const key of ['obsidian', 'notion', 'feishu', 'weknora']) {
     const card = document.querySelector(`.kb-vendor-card[data-vendor-key="${key}"]`);
     assert.ok(card, `应渲染 ${key} 模板卡片`);
-    assert.equal(card.getAttribute('data-vendor-state'), 'unconfigured');
+    if (key !== 'feishu') assert.equal(card.getAttribute('data-vendor-state'), 'unconfigured');
   }
 
   // 3. 点击 Obsidian「快速配置」，验证自动选中原生 obsidian 类型并预填端点与本地 TLS 字段
@@ -460,31 +460,10 @@ test('前端隐藏 OAuth 入口，四大主力原生连接器卡片预填对应�
   assert.equal(updatedObsCard.getAttribute('data-vendor-state'), 'configured');
   assert.equal(updatedObsCard.classList.contains('is-authorized'), true);
 
-  // 4. 点击飞书「快速配置」，验证自动选中原生 feishu 类型并渲染 appId + App Secret 字段
-  document.querySelector('[data-kb-vendor-setup="feishu"]').click();
-  await settle(6);
+  // 飞书只在个人配置页管理，不可通过通用连接器另存一份密钥。
+  assert.equal(drawer.querySelector('#kbConnType option[value="feishu"]'), null);
+  assert.ok(document.querySelector('[data-kb-vendor-setup="feishu"]'));
 
-  assert.equal(drawer.querySelector('#kbConnType').value, 'feishu');
-  assert.equal(drawer.querySelector('#kbField-endpoint').value, 'https://open.feishu.cn');
-  assert.ok(drawer.querySelector('#kbField-appId'), '飞书抽屉应渲染 App ID 输入框');
-  assert.ok(drawer.querySelector('#kbField-token'), '飞书抽屉应渲染 App Secret 输入框');
-
-  drawer.querySelector('#kbField-appId').value = 'cli_a5829100';
-  drawer.querySelector('#kbField-token').value = 'feishu-test-000';
-  drawer.querySelector('#kbConnDrawerSaveBtn').click();
-  await settle(12);
-
-  const feishuPayload = savedPayloads.at(-1);
-  assert.equal(feishuPayload.type, 'feishu');
-  assert.equal(feishuPayload.endpoint, 'https://open.feishu.cn');
-  assert.equal(feishuPayload.config.extra.appId, 'cli_a5829100');
-  assert.equal(feishuPayload.secret.token, 'feishu-test-000');
-
-  const updatedFeishuCard = document.querySelector('.kb-vendor-card[data-vendor-key="feishu"]');
-  assert.equal(updatedFeishuCard.getAttribute('data-vendor-state'), 'configured');
-  assert.equal(document.querySelector('[data-kb-authorize]'), null);
-
-  // 5. 点击 WeKnora「快速配置」，验证自动选中原生 weknora 类型并保存成功
   document.querySelector('[data-kb-vendor-setup="weknora"]').click();
   await settle(6);
 

@@ -83,7 +83,7 @@ function bindPager(root){
 
 let apiInflight=0, toastTimer=null;
 async function api(path, options={}) {
-  const {silent, ...fetchOpts}=options;
+  const {silent, responseType, ...fetchOpts}=options;
   const bar=$('#globalProgress');
   if(!silent){
     apiInflight++;
@@ -96,9 +96,10 @@ async function api(path, options={}) {
       request.headers={'X-LoopForge-Language':window.lfLang(),...request.headers};
     }
     const res = await fetch(path, request);
+    if (res.ok && responseType==='blob') return res.blob();
     const body = await res.json().catch(()=>({}));
     if (!res.ok) {
-      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';
+      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';err.status=res.status;
       if(body.code==='repository_required'&&body.error)toastActions.set(body.error,{label:lfT('绑定仓库','Add repository'),run:()=>typeof openRepositoryModal==='function'&&openRepositoryModal()});
       throw err;
     }
@@ -2467,6 +2468,7 @@ function switchView(name){
   if(previous==='projectCredentials'&&name!=='projectCredentials')closeProjectCredentialsPage();
   if(previous==='guide'&&name!=='guide'&&typeof resetAccessViewDraft==='function')resetAccessViewDraft();
   if(name!=='settings')cancelCredentialFocus();
+  if(previous==='settings'||previous==='knowledge')window.FeishuApp?.clear();
   if(previous==='settings'&&name!=='settings'){
     window.HuiPopover?.closeAll?.();
     window.HuiTooltip?.hide?.();

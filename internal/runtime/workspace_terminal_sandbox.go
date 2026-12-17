@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
@@ -149,7 +148,7 @@ func sandboxTerminalCommandBound(ctx context.Context, sandbox Sandbox, command C
 
 func (s *dockerSandbox) terminalCommand(command CommandSpec) *exec.Cmd {
 	args := []string{"exec", "-it"}
-	for _, value := range appendEnvironment(nil, s.dependencyCacheEnvironment(), s.profile.Environment, command.environment) {
+	for _, value := range sandboxEnvironment(nil, s.dependencyCacheEnvironment(), s.profile.Environment, command.environment) {
 		args = append(args, "-e", value)
 	}
 	args = append(args, s.name)
@@ -224,13 +223,9 @@ func ReadSandboxEnvironmentIdentity(ctx context.Context, sandbox Sandbox) (strin
 }
 
 func filesystemEnvironmentIdentity(workspace, driver string, environment map[string]string) (string, error) {
-	info, err := os.Stat(workspace)
+	device, inode, err := workspaceDirectoryID(workspace)
 	if err != nil {
 		return "", err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return "", fmt.Errorf("workspace filesystem identity unavailable")
 	}
 	data, err := json.Marshal(struct {
 		Driver       string
@@ -239,7 +234,7 @@ func filesystemEnvironmentIdentity(workspace, driver string, environment map[str
 		Inode        uint64
 		Environment  map[string]string
 		ProcessEpoch string
-	}{driver, filepath.Clean(workspace), uint64(stat.Dev), stat.Ino, environment, terminalProcessEnvironmentEpoch()})
+	}{driver, filepath.Clean(workspace), device, inode, environment, terminalProcessEnvironmentEpoch()})
 	if err != nil {
 		return "", err
 	}

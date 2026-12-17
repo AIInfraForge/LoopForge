@@ -8,6 +8,7 @@ const agentCLIFields = EXECUTORS.filter(({ id }) => !["codebuddy", "codex", "cla
   .map(({ id, label }) => [`agentCli.${id}`, id === "cursor" ? "Cursor CLI" : label]);
 
 export const CREDENTIALS = {
+  feishuApp: "飞书应用",
   executors: "执行器",
   ...Object.fromEntries(agentCLIFields.map(([field, name]) => [field, `${name} API Key`])),
   codeBuddyApiKey: "CodeBuddy API Key",

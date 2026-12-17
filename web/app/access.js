@@ -59,6 +59,13 @@ function gotoCredential(name,sshRemote){
       return;
     }
     if(performance.now()<focusAfter){requestAnimationFrame(focusCredential);return}
+    if(name==='feishuApp'){
+      if(matchMedia('(max-width:1000px)').matches)setSettingsSidebarExpanded(false);
+      const tab=document.querySelector('#feishuAppTab');
+      tab?.click();
+      tab?.focus();
+      return;
+    }
     const panel=document.querySelector('#personalSettingsContent #credentialPanel'),row=panel?.querySelector(`[data-credential-row="${name}"]`);
     if(!panel?.getClientRects().length)return;
     if(name==='executors'){
@@ -77,7 +84,7 @@ function gotoCredential(name,sshRemote){
 }
 // Personal credential fields and the errors they cause. Keep the rules in
 // sync with chatbot/src/credentials.js.
-const CREDENTIAL_FIELDS={executors:'执行器',codeBuddyApiKey:'CodeBuddy API Key',codexApiKey:'Codex API Key',claudeCodeApiKey:'Claude Code API Key',gitToken:'GitHub Git Token',gitSshKey:'Git SSH 密钥',gitHttpCredentials:'Git 访问令牌'};
+const CREDENTIAL_FIELDS={feishuApp:'飞书应用',executors:'执行器',codeBuddyApiKey:'CodeBuddy API Key',codexApiKey:'Codex API Key',claudeCodeApiKey:'Claude Code API Key',gitToken:'GitHub Git Token',gitSshKey:'Git SSH 密钥',gitHttpCredentials:'Git 访问令牌'};
 const CREDENTIAL_RULES=[
   ['executors',/配置至少一个 CLI 的凭据|选择已配置个人凭据的执行器/],
   ['codexApiKey',/Codex[^。\n]{0,64}(?:API Key|\b40[13]\b)|\b40[13]\b[^。\n]{0,64}Codex/i],

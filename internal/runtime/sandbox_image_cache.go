@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
+	"time"
 
 	"agentflow/internal/domain"
 )
@@ -114,7 +114,7 @@ func (c dockerImageCache) openLock(image string) (*os.File, error) {
 	if err := os.MkdirAll(c.lockDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create image lock directory: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(c.lockDir, image+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openLockFile(filepath.Join(c.lockDir, image+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock for Docker image %s: %w", image, err)
 	}
@@ -129,7 +129,7 @@ func (c dockerImageCache) retain(ctx context.Context, image string) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	if err := flock(ctx, f, syscall.LOCK_SH); err != nil {
+	if err := flock(ctx, f, fileLockShared, 50*time.Millisecond); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -187,13 +187,11 @@ func (c dockerImageCache) removeUnused(ctx context.Context, image string) (bool,
 		return false, err
 	}
 	defer f.Close()
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err == syscall.EWOULDBLOCK || err == syscall.EAGAIN {
-		return false, nil
-	}
-	if err != nil {
+	locked, err := tryFileLock(f, fileLockExclusive)
+	if err != nil || !locked {
 		return false, err
 	}
+	defer releaseFileLock(f)
 	// Check after acquiring the lock: an in-flight sandbox may have created a
 	// container since the sweep listed the tags. The ancestor filter resolves
 	// image IDs too, even if a container was created from a different tag.

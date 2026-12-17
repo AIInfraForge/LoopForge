@@ -619,23 +619,11 @@ func runnerReadWorkspaceFile(root, raw string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	rootHandle, err := os.OpenRoot(root)
-	if err != nil {
-		return "", 0, err
-	}
-	defer rootHandle.Close()
-	file, err := rootHandle.Open(filepath.FromSlash(rel))
+	file, info, err := runtime.OpenWorkspacePreviewFile(root, rel)
 	if err != nil {
 		return "", 0, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("workspace path is not a regular file")
-	}
 	if info.Size() > runnerWorkspaceFileLimit {
 		return "", info.Size(), fmt.Errorf("file exceeds the 1 MiB preview limit")
 	}

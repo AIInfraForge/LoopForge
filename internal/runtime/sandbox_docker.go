@@ -218,7 +218,7 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 			secretEnv[name] = value
 		}
 	}
-	for _, environment := range appendEnvironment(nil, s.dependencyCacheEnvironment(), s.profile.Environment, command.environment, secretEnv) {
+	for _, environment := range sandboxEnvironment(nil, s.dependencyCacheEnvironment(), s.profile.Environment, command.environment, secretEnv) {
 		name, _, _ := strings.Cut(environment, "=")
 		if _, secret := secretEnv[name]; secret {
 			// Docker CLI reads sensitive values from its own environment.
@@ -252,9 +252,7 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 	}
 	args = append(args, argv...)
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	if len(secretEnv) > 0 {
-		cmd.Env = appendEnvironment(os.Environ(), secretEnv)
-	}
+	cmd.Env = sandboxEnvironment(os.Environ(), secretEnv)
 	cmd.Stdin = command.Stdin
 	return runCommand(cmd, sink, command)
 }
@@ -274,6 +272,9 @@ func (s *dockerSandbox) execNetworkIsolated(ctx context.Context, command Command
 	workspace, err := filepath.Abs(s.workspace)
 	if err != nil {
 		return "", fmt.Errorf("%w: sandbox workspace: %w", errProcessNotStarted, err)
+	}
+	if err := checkDockerLarkMounts(workspace); err != nil {
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
 	}
 	image := strings.TrimSpace(s.builtImage)
 	var release func()
@@ -314,6 +315,7 @@ func (s *dockerSandbox) execNetworkIsolated(ctx context.Context, command Command
 	gateName := dockerGateContainerName(s.id)
 	args := dockerNetworkIsolatedRunArgs(gateName, workspace, image, s.profile, s.limits, skipStorage, userSpec, command)
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = FilterTaskEnvironment(os.Environ())
 	cmd.Stdin = command.Stdin
 	out, runErr := runCommand(cmd, sink, command)
 	if ctx.Err() != nil && gateName != "" {
@@ -361,7 +363,7 @@ func dockerNetworkIsolatedRunArgs(
 	if command.Stdin != nil {
 		args = append(args, "-i")
 	}
-	for _, envLine := range appendEnvironment(nil, profile.Environment, command.environment) {
+	for _, envLine := range sandboxEnvironment(nil, profile.Environment, command.environment) {
 		name, _, _ := strings.Cut(envLine, "=")
 		if _, secret := command.projectCredentialEnv[name]; secret {
 			continue
@@ -662,7 +664,9 @@ func inspectDockerWorkspace(ctx context.Context, name string) (*dockerWorkspaceI
 		return nil, fmt.Errorf("decode Docker workspace for %s: %w", name, err)
 	}
 	workspace := &dockerWorkspaceInspection{user: config.User, imageID: config.ImageID, privileged: config.Privileged, cgroupnsMode: config.CgroupnsMode, limitsLabel: config.LimitsLabel, limits: config.Limits}
+	var sources []string
 	for _, mount := range config.Mounts {
+		sources = append(sources, mount.Source)
 		switch mount.Destination {
 		case "/workspace":
 			workspace.source = mount.Source
@@ -682,6 +686,9 @@ func inspectDockerWorkspace(ctx context.Context, name string) (*dockerWorkspaceI
 			// Older containers keep these binds even when restarted.
 			workspace.legacyMasks = true
 		}
+	}
+	if err := checkDockerLarkMounts(sources...); err != nil {
+		return nil, err
 	}
 	return workspace, nil
 }
@@ -935,6 +942,22 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	if err != nil {
 		return err
 	}
+	sources := []string{workspace, gitTools, RuntimeCLIDir()}
+	if root := s.requirements.ConversationRoot; root != "" {
+		sources = append(sources, root, filepath.Join(root, "home"))
+		// Each guard (and its parent) becomes a separate bind. Resolve it
+		// before creating files, in case a prior task left a symlink.
+		for _, guard := range conversationGuardFiles {
+			file := filepath.Join(root, guard)
+			sources = append(sources, file)
+			for dir := filepath.Dir(file); dir != filepath.Join(root, "home"); dir = filepath.Dir(dir) {
+				sources = append(sources, dir)
+			}
+		}
+	}
+	if err := checkDockerLarkMounts(sources...); err != nil {
+		return err
+	}
 	container, err := inspectDockerWorkspace(ctx, name)
 	if err != nil {
 		return err
@@ -1110,6 +1133,9 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	}
 	s.builtImage = built
 	cachePath := s.dependencyCacheDirectory(ctx, image)
+	if cachePath != "" && checkDockerLarkMounts(cachePath) != nil {
+		cachePath = ""
+	}
 	createArgs := args
 	if cachePath != "" {
 		createArgs = append([]string{"--mount", "type=bind,src=" + cachePath + ",dst=" + dependencyCacheMount}, args...)

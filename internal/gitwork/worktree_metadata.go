@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 const baselineName = "agentflow-baseline"
@@ -104,7 +103,7 @@ func recordedWorkspacePath(workspace *os.Root, record, prefix string) (string, e
 	if !ok || value == "" || strings.ContainsAny(value, "\x00\r\n") {
 		return "", fmt.Errorf("invalid Git path record")
 	}
-	if filepath.IsAbs(value) {
+	if filepath.IsAbs(value) || os.IsPathSeparator(value[0]) {
 		// Linked checkouts can be registered inside the sandbox's workspace mount.
 		roots := []string{workspace.Name(), "/workspace"}
 		if canonical, err := filepath.EvalSymlinks(workspace.Name()); err == nil && canonical != workspace.Name() {
@@ -138,7 +137,7 @@ func realWorkspaceDirectory(workspace *os.Root, path string) error {
 }
 
 func readMetadataFile(workspace *os.Root, path string, limit int64) (string, error) {
-	file, err := workspace.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openGitMetadata(workspace, path)
 	if err != nil {
 		return "", err
 	}

@@ -356,6 +356,7 @@ async function loadProjectRunnerOptions(select,projectId,selected,inheritedLabel
       render([],select.value,lfT('无法加载已绑定的机器','Could not load the bound machine'));
   }
 }
+
 // The server always names the platform runner domain.PlatformRunnerName; show it in the page language.
 function platformRunnerLabel(){
   return lfT('平台执行机器（云端）','Platform runner (cloud)');
@@ -588,7 +589,7 @@ function renderRunnersView(){
   });
   list.querySelectorAll('[data-runner-auth-help]').forEach(btn=>btn.onclick=()=>afAlert({
     title:lfT('模型认证方式','Model authentication'),
-    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}`
+    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}\n\n${lfT('飞书文档','Feishu documents')}\n${lfT('LoopForge 平台使用你在「个人配置」绑定的飞书应用读取和分析文档。更换执行机器或沙箱不会改变飞书身份，无需在机器上另行配置。','LoopForge reads and analyzes documents on the platform using the Feishu app bound in your personal settings. Your Feishu identity stays the same across runners and sandboxes. No setup is needed on the runner.')}`
   }));
   list.querySelectorAll('[data-runner-key-help]').forEach(btn=>btn.onclick=()=>{
     const provider=btn.dataset.runnerKeyHelp;

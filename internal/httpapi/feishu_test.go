@@ -334,3 +334,36 @@ func TestFeishuHTTPThrottleAndLogoutBeforeFirstBinding(t *testing.T) {
 	}
 	f.call(43, "POST", "/test", gin.H{"appId": "cli_check", "appSecret": "wrong"}, 429)
 }
+
+// Exercise the production router, including the access-token and write guards.
+// A project, role or runner is not needed to reach personal settings.
+func TestFeishuHTTPProductionRoutes(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	store, handler, _, _ := newKnowledgeTestServer(t)
+	user := domain.User{ID: 42, LoginName: "reader42"}
+	if err := store.PutUser(user); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/me/feishu-app"
+	anon := doJSON(t, handler, "GET", path, "", nil)
+	if anon.Code != http.StatusUnauthorized {
+		t.Fatalf("expected anonymous access to be blocked, status %d", anon.Code)
+	}
+	resp := doJSONAsUser(t, handler, user, "GET", path, "")
+	var state struct {
+		Owner      int64 `json:"ownerUserId"`
+		Configured bool  `json:"configured"`
+	}
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &state) != nil || state.Owner != user.ID || state.Configured || !strings.Contains(resp.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("unexpected settings response (status %d, body %s)", resp.Code, resp.Body)
+	}
+	cookie, err := auth.NewClientFromEnv().SignUser(&auth.User{ID: user.ID, LoginName: user.LoginName, AuthTime: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": (&http.Cookie{Name: authCookieName, Value: cookie}).String(), "Origin": "https://example.com"}
+	read := doJSON(t, handler, "POST", path+"/read", `{"ownerUserId":42,"url":"https://test.feishu.cn/docx/Example"}`, headers)
+	if read.Code != http.StatusForbidden || !strings.Contains(read.Body.String(), "feishu_denied") {
+		t.Fatalf("unbound read did not reach the private gateway: %d %s", read.Code, read.Body)
+	}
+}

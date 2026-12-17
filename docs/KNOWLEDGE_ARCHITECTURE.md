@@ -6,12 +6,11 @@
 
 ## 1. 架构概览
 
-LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构，统一支持 6 类内置连接器类型：
-- **四大原生只读 REST 连接器**（`domain.IsNativeRESTConnectorType`，统一暴露 4 个只读工具：`list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document`）：
+LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构，支持 5 类内置连接器。另有[飞书私有阅读](feishu-private-app.md)，通过独立的用户绑定和只读接口访问。
+- **三种原生只读 REST 连接器**（`domain.IsNativeRESTConnectorType`，统一暴露 4 个只读工具：`list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document`）：
   - `obsidian`：对接 Obsidian Local REST API
   - `notion`：对接 Notion API（`2026-03-11`，Block 转 Markdown）
   - `siyuan`：对接思源笔记本地内核（`:6806`）
-  - `feishu`：对接飞书企业自建应用（Wiki 知识空间与云文档，支持 `tenant_access_token` 自动缓存与续期）
 - **`weknora` 连接器**：对接外部或本地部署的 WeKnora 实例（`/api/v1/*`，`X-API-Key` 认证，同样映射为上述 4 个标准只读工具）
 - **`mcp` 通用连接器**：对接任意遵循 Streamable HTTP MCP 协议的知识库服务（支持 `none` / `bearer` / `headers` / `oauth` 鉴权）
 
@@ -23,7 +22,7 @@ LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构�
 |---|---|---|
 | **Domain** | `internal/domain/knowledge.go`、`internal/domain/knowledge_ref.go` | 定义连接器类型枚举（`obsidian`/`notion`/`siyuan`/`feishu`/`weknora`/`mcp`）、`KnowledgeConnector`、`KnowledgeRef`（`connectorId` / `mode` / `sources`）、5 态 `KnowledgeRead` 与引用标记 `[[knowledge:<id>]]` 解析。 |
 | **Knowledge 底座** | `internal/knowledge/service.go`、`service_oauth.go`、`crypto.go` | 用户级连接器 CRUD、连通性探测（`CheckConnector`）、AES-GCM 凭据加密、OAuth 2.0（PKCE / DCR / State 校验 / 自动刷新）与用量统计。 |
-| **原生与 MCP 连接器** | `internal/knowledge/connector_{common,obsidian,notion,siyuan,feishu,weknora,mcp}.go` | 统一 SSRF 防护拨号器、4 工具标准契约适配、MCP Streamable HTTP 客户端池（按 `OwnerUserID + ConnectorID` 隔离）、写工具识别与限流重试。 |
+| **原生与 MCP 连接器** | `internal/knowledge/connector_{common,obsidian,notion,siyuan,weknora,mcp}.go` | 统一 SSRF 防护拨号器、4 工具标准契约适配、MCP Streamable HTTP 客户端池（按 `OwnerUserID + ConnectorID` 隔离）、写工具识别与限流重试。 |
 | **执行器与证据回填** | `internal/knowledge/executor.go`、`tool_adapter.go`、`evidence.go` | `ExecuteReferenceToolWithHistory`、`BuildCatalogXML`（`<bound_knowledge_bases>` L0 目录）、四级证据回填链 `enrichReadEvidences`。 |
 | **Engine & Runtime** | `internal/engine/assets.go`、`node_execute.go`、`internal/runtime/platform_mcp.go` | 角色级 `KnowledgeBase` 开关与 SOP 节点级 `KnowledgeRefs` 解析，签发 `afkb1.` 短期只读代理令牌，节点完成后执行 `MarkKnowledgeReadCited` 与 `UsageCounter.MarkCited` 落库。 |
 | **HTTP API** | `internal/httpapi/knowledge.go`、`knowledge_oauth.go`、`knowledge_proxy.go`、`agent_tool_mcp.go` | `/api/knowledge/*` 连接器与用量接口、OAuth 授权与回调（含 `knowledge_oauth_state` Cookie 防 CSRF）、`/runners/knowledge/mcp` 严格只读 MCP 代理、对话助手写工具人工审批门控。 |

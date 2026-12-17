@@ -1,17 +1,17 @@
 # LoopForge 知识库用户与运维指南
 
-> 本文档基于 LoopForge「我的知识库」连接器架构编写，涵盖四大原生知识库（Obsidian、Notion、思源笔记、飞书知识库）、WeKnora 与通用 MCP 连接器的接入、绑定与排障。
+> 本文档基于 LoopForge「我的知识库」连接器架构编写，涵盖飞书私有阅读、三种原生知识库（Obsidian、Notion、思源笔记）、WeKnora 与通用 MCP 连接器的接入、绑定与排障。
 
 ---
 
 ## 1. 进入「我的知识库」与添加连接器
 
 1. 登录 LoopForge 控制台，在左侧边栏点击 **「我的知识库」**（`data-view="knowledge"`）。
-2. 页面提供四大主力原生连接器快捷卡片及扩展连接器入口：
+2. 页面提供飞书私有阅读、原生连接器及扩展连接器入口：
    - **Obsidian**：接入本地 Obsidian Local REST API（默认 `https://127.0.0.1:27124`），填写 API Key 即可只读检索与读取笔记（自动排除 `.obsidian`、`.git` 等隐藏配置目录）。
    - **Notion**：使用 Notion Internal Integration Token 接入已授权的 Database 与 Page（自动将 Notion Block 转换为 Markdown）。
    - **思源笔记（SiYuan）**：接入思源本地内核（默认 `http://127.0.0.1:6806`），使用思源 `api.token` 鉴权。
-   - **飞书知识库（Feishu）**：使用飞书企业自建应用的 `App ID` 与 `App Secret` 接入已授权给应用的知识空间（Wiki）与云文档。
+   - **飞书知识库（Feishu）**：在[个人配置中绑定独占应用](feishu-private-app.md)，所有项目自动生效。后文的通用连接器绑定、授权与代理说明不适用于飞书私有阅读。
    - **WeKnora / 通用 MCP**：在新建连接器下拉框中选择 `WeKnora`（填写服务地址与 `X-API-Key`）或 `自定义 MCP`（支持 Bearer Token、自定义 Header 与 OAuth 2.0 授权）。
 3. 填写参数后可点击 **「测试连接」** 探测连通性与可见知识库/工具列表，确认无误后点击 **「保存」**。
 

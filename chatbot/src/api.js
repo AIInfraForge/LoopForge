@@ -2,9 +2,9 @@ import { mergeActivity } from "./activity.js";
 import { formatLineRange, parseCodeBlockMeta } from "./code-block.js";
 import { actionName, draftName } from "./platform.js";
 import { displayCopy, uiText } from "./display-copy.js";
-export async function api(path, options = {}) {
+export async function api(path, options = {}, responseType = "json") {
   const lang = globalThis.document?.documentElement?.dataset?.lang;
-  const headers = { accept: "application/json" };
+  const headers = { accept: responseType === "blob" ? "*/*" : "application/json" };
   if (typeof path === "string" && path.startsWith("/api/") && (lang === "en" || lang === "zh"))
     headers["X-LoopForge-Language"] = lang;
   Object.assign(headers, options.headers);
@@ -15,6 +15,7 @@ export async function api(path, options = {}) {
     ...options,
     headers,
   });
+  if (response.ok && responseType === "blob") return response.blob();
   const data =
     response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok)
@@ -25,7 +26,7 @@ export async function api(path, options = {}) {
             ? `Request failed (HTTP ${response.status}).`
             : `请求失败（${response.status}）`),
       ),
-      { status: response.status },
+      { status: response.status, code: data?.code },
     );
   return data;
 }

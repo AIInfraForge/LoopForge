@@ -44,14 +44,7 @@
     {
       key: 'feishu',
       name: '飞书知识库 / 云文档',
-      badge: '自建应用免签',
-      desc: '通过飞书企业自建应用（App ID + App Secret）自动续期读取已授权知识空间与新版云文档',
       type: 'feishu',
-      defaultEndpoint: 'https://open.feishu.cn',
-      defaultHeaders: {},
-      defaultExtra: {},
-      defaultAllowedTools: [],
-      guide: '在飞书开放平台创建企业自建应用、开启机器人能力并开通 wiki:wiki:readonly 与 docx:document:readonly 权限，发布后将机器人添加为目标知识空间的可阅读成员。',
       brandTone: 'feishu',
       iconHTML: '<svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><g fill-rule="evenodd" clip-rule="evenodd"><path fill="#00d6b9" d="M41.0716 5.99409L3.31071 16.5187L12.3856 25.8126L20.7998 25.9594L30.4827 16.5187C30.2266 15.9943 30.0985 15.5552 30.0985 15.2013C30.0985 14.4074 30.4104 13.7786 30.8947 13.333C31.7241 12.57 32.7222 12.4558 33.8889 12.9905L41.0716 5.99409Z"/><path fill="#1456f0" d="M42.1021 6.72842L31.5775 44.4893L22.2836 35.4144L22.1367 27.0002L31.5115 17.4816C32.0195 17.8454 32.5743 18.0105 33.1759 17.9769C34.0784 17.9264 34.6614 17.3813 34.9349 17.0602C35.2083 16.7392 35.5293 16.2051 35.5025 15.4113C35.4847 14.8821 35.3109 14.3941 34.9812 13.9472L42.1021 6.72842Z"/></g></svg>',
     },
@@ -213,40 +206,6 @@
             required: true,
             secret: true,
             help: '在思源笔记「设置 → 关于 → API token」复制，使用 Authorization: Token 鉴权',
-          },
-        ],
-      },
-      {
-        type: 'feishu',
-        name: '飞书知识库 / 云文档',
-        description: '通过飞书企业自建应用（App ID + App Secret）自动续期读取已授权知识空间与新版云文档',
-        supportsSubSources: true,
-        defaultAuthType: 'headers',
-        fields: [
-          {
-            key: 'endpoint',
-            label: '飞书开放平台地址（可选）',
-            kind: 'url',
-            placeholder: 'https://open.feishu.cn',
-            required: false,
-            help: '默认 https://open.feishu.cn（国际版 Lark 请填 https://open.larksuite.com）',
-          },
-          {
-            key: 'appId',
-            label: 'App ID',
-            kind: 'text',
-            placeholder: 'cli_a58291...',
-            required: true,
-            help: '飞书开放平台企业自建应用的 App ID',
-          },
-          {
-            key: 'token',
-            label: 'App Secret',
-            kind: 'secret',
-            placeholder: '填写自建应用 App Secret（加密存储，自动换取并续期访问令牌）',
-            required: true,
-            secret: true,
-            help: '开启应用机器人能力并开通 wiki:wiki:readonly、docx:document:readonly 后，将机器人添加为目标知识空间成员',
           },
         ],
       },
@@ -740,7 +699,7 @@
       </div>
       <div class="kb-field">
         <label for="kbConnName">连接器名称 <span class="kb-req">*</span></label>
-        <input id="kbConnName" class="kb-input" type="text" value="${kbEsc(connectorName)}" placeholder="例如：Obsidian 个人笔记 / 飞书知识库" autocomplete="off">
+        <input id="kbConnName" class="kb-input" type="text" value="${kbEsc(connectorName)}" placeholder="${lfT('例如：Obsidian 个人笔记', 'e.g. Obsidian Personal Vault')}" autocomplete="off">
       </div>
       <div id="kbDynamicFields" class="kb-dynamic-fields">${renderDynamicFieldsHTML(initialMeta, formTargetConn)}</div>
       <div class="kb-drawer-row">
@@ -898,7 +857,12 @@
     return list.find(item => item.connectorId === connectorId) || null;
   }
 
+  function isFeishu(type) {
+    return String(type || '').trim().toLowerCase() === 'feishu';
+  }
+
   function renderConnectorCardHTML(conn) {
+    const legacy = isFeishu(conn.type);
     const meta = typeMetaFor(conn.type);
     const checkRes = kbState.checksByConn[conn.id];
     const sources = kbState.sourcesByConn[conn.id];
@@ -918,17 +882,18 @@
               <h3 data-i18n-data>${kbEsc(conn.name)}</h3>
               <div class="kb-card-badges">
                 <span class="hui-badge" data-size="sm" data-tone="neutral">${kbEsc(meta?.name || conn.type)}</span>
+                ${legacy ? `<span class="hui-badge" data-size="sm" data-tone="muted">${lfT('旧连接器，仅可删除','Legacy · delete only')}</span>` : `
                 <span class="hui-badge" data-size="sm" data-tone="${conn.enabled ? 'success' : 'neutral'}">${conn.enabled ? '已启用' : '已停用'}</span>
-                ${renderConnectorAuthBadgeHTML(conn)}
-                ${kbState.usage ? `<button type="button" class="hui-badge kb-usage-badge-btn" data-size="sm" data-tone="neutral" data-kb-conn-calls="${kbEsc(conn.id)}" title="查看该连接器的调用明细">${lfT(`调用 ${callCount} 次`, kbPlural(callCount, 'call', 'calls'))}</button>` : ''}
+                ${renderConnectorAuthBadgeHTML(conn)}`}
+                ${!legacy && kbState.usage ? `<button type="button" class="hui-badge kb-usage-badge-btn" data-size="sm" data-tone="neutral" data-kb-conn-calls="${kbEsc(conn.id)}" title="查看该连接器的调用明细">${lfT(`调用 ${callCount} 次`, kbPlural(callCount, 'call', 'calls'))}</button>` : ''}
               </div>
             </div>
           </div>
           <div class="kb-row-actions">
-            <button type="button" class="kb-btn xs" data-kb-check="${kbEsc(conn.id)}">测试连接</button>
+            ${legacy ? '' : `<button type="button" class="kb-btn xs" data-kb-check="${kbEsc(conn.id)}">测试连接</button>
             ${supportsSources ? `<button type="button" class="kb-btn xs" data-kb-sources="${kbEsc(conn.id)}">查看子库</button>` : ''}
             <button type="button" class="kb-btn xs" data-kb-toggle="${kbEsc(conn.id)}">${conn.enabled ? '停用' : '启用'}</button>
-            <button type="button" class="kb-btn xs" data-kb-edit="${kbEsc(conn.id)}">编辑</button>
+            <button type="button" class="kb-btn xs" data-kb-edit="${kbEsc(conn.id)}">编辑</button>`}
             ${confirmingDelete
               ? `<button type="button" class="kb-btn xs danger-outline" data-kb-confirm-delete="${kbEsc(conn.id)}">确认删除</button><button type="button" class="kb-btn xs" data-kb-cancel-delete>取消</button>`
               : `<button type="button" class="kb-btn xs danger-outline" data-kb-delete="${kbEsc(conn.id)}">删除</button>`}
@@ -939,7 +904,7 @@
           <span class="kb-muted">ID: <code>${kbEsc(conn.id)}</code></span>
           ${conn.config?.timeoutSec ? `<span class="kb-muted">${lfT('超时', 'Timeout')}: ${Number(conn.config.timeoutSec)}s</span>` : ''}
         </div>
-        ${renderConnectorExtraHTML(conn, meta)}
+        ${legacy ? '' : renderConnectorExtraHTML(conn, meta)}
         ${checkRes ? renderCheckBannerHTML(checkRes) : ''}
         ${sources ? renderSourcesListHTML(sources) : ''}
       </article>
@@ -948,6 +913,21 @@
 
   function renderVendorGalleryHTML() {
     const cardsHTML = KB_VENDORS.map(v => {
+      if (v.key === 'feishu') return `
+        <div class="kb-vendor-card" data-vendor-key="feishu">
+          <div class="kb-vendor-head">
+            <div class="kb-vendor-icon" data-brand="feishu" aria-hidden="true">${v.iconHTML}</div>
+            <div class="kb-vendor-heading">
+              <strong class="kb-vendor-name">${kbEsc(v.name)}</strong>
+              <span class="kb-vendor-sub">${lfT('企业自建应用','Custom enterprise app')}</span>
+            </div>
+          </div>
+          <p class="kb-vendor-desc">${lfT('绑定自己的飞书应用，在所有项目中按链接读取应用可访问的资料。','Connect your own Feishu app to read links it can access across all projects.')}</p>
+          <div class="kb-vendor-foot">
+            <span class="kb-vendor-hint">${lfT('仅本人使用','Only you')}</span>
+            <button type="button" class="kb-btn xs soft" data-kb-vendor-setup="feishu">${lfT('个人配置 → 飞书应用','Settings → Feishu app')}</button>
+          </div>
+        </div>`;
       const conn = findConnectorForVendor(v.key);
       const isConfigured = Boolean(conn);
       const stateClass = isConfigured ? 'is-authorized' : 'is-unauthorized';
@@ -1473,6 +1453,7 @@
     root.querySelectorAll('[data-kb-vendor-setup]').forEach(btn => {
       btn.addEventListener('click', () => {
         const vendorKey = btn.dataset.kbVendorSetup;
+        if (vendorKey === 'feishu') return gotoCredential('feishuApp');
         const existing = findConnectorForVendor(vendorKey);
         const v = vendorMetaFor(vendorKey);
         openConnectorDrawer(existing, v?.type || 'mcp', vendorKey);
@@ -1684,6 +1665,7 @@
   async function loadKnowledgeView() {
     initKBDrawerA11y();
     bindHeaderActions();
+    if (activeViewName() === 'knowledge') window.FeishuApp.mountReader(document.getElementById('kbFeishuApp'));
     kbState.loading = true;
     kbState.error = '';
     renderKnowledgeView();
@@ -1693,7 +1675,7 @@
         kbAPI('/api/knowledge/connectors'),
         kbAPI('/api/knowledge/usage').catch(() => null),
       ]);
-      kbState.connectorTypes = Array.isArray(types) && types.length ? types : defaultConnectorTypes();
+      kbState.connectorTypes = (Array.isArray(types) && types.length ? types : defaultConnectorTypes()).filter(t => !isFeishu(t.type));
       kbState.connectors = Array.isArray(connectors) ? connectors : [];
       kbState.usage = usage && typeof usage === 'object' ? usage : null;
       kbState.usageEventsLoaded = false;

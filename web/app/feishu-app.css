@@ -1,0 +1,53 @@
+/* Personal settings and the read-only, per-visit knowledge preview. */
+.fs-tabs { display:inline-flex; margin-bottom:16px; }
+#personalSettingsContent > [hidden] { display:none; }
+.fs-card {
+  min-width:0;
+  color:var(--hui-text);
+  background:var(--hui-surface);
+  border:1px solid var(--hui-border);
+  border-radius:14px;
+  box-shadow:var(--hui-panel-shadow);
+  font:400 13px/1.55 var(--hui-sans);
+  overflow-wrap:anywhere;
+}
+.fs-card :is(h2,h3,p) { margin:0; }
+.fs-card h2 { font:600 16px/1.5 var(--hui-sans); }
+.fs-card h3 { font:600 14px/1.5 var(--hui-sans); }
+.fs-card h3:not(:first-child) { margin-top:14px; }
+.fs-card p { margin-top:5px; color:var(--hui-muted); }
+.fs-card a { color:var(--hui-accent); }
+.fs-section { margin:0 20px; padding:16px 0; }
+.fs-section + .fs-section { border-top:1px solid var(--hui-border); }
+.fs-line { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; }
+.fs-line > :last-child:is(button) { margin-left:auto; }
+.fs-note { color:var(--hui-muted); font-size:12px; }
+.fs-line > .fs-note { flex:1 1 200px; }
+.fs-line > button { flex:none; }
+.fs-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:14px; margin:14px 0; }
+.fs-fields label { display:grid; gap:6px; min-width:0; font-weight:500; }
+.fs-card input { box-sizing:border-box; width:100%; min-width:0; padding:8px 10px; height:38px; font:400 13px/1.5 var(--hui-sans); }
+.fs-card input[readonly] { background:var(--hui-canvas); color:var(--hui-muted); }
+.fs-card footer { padding:12px 20px; border-top:1px solid var(--hui-border); border-radius:0 0 14px 14px; background:var(--hui-canvas); }
+.fs-card .button { margin:0; }
+.fs-status:not(:empty) { margin-top:12px; color:var(--hui-success); }
+.fs-status.fs-error { color:var(--hui-error); }
+#kbFeishuApp:not(:empty) { margin-bottom:18px; }
+.fs-reader { padding:16px 20px; }
+#fsRead { margin-top:12px; }
+#fsRead input { flex:1 1 180px; }
+#fsResult:not(:empty) { margin-top:16px; padding-top:16px; border-top:1px solid var(--hui-border); }
+.fs-text { margin:10px 0; max-height:50vh; overflow:auto; white-space:pre-wrap; line-height:1.75; }
+.fs-media { border-top:1px solid var(--hui-border); padding:10px 0; }
+.fs-media img { display:block; width:100%; max-height:50vh; object-fit:contain; }
+@media(max-width:600px) {
+  .fs-section { margin:0 14px; }
+  .fs-reader, .fs-card footer { padding:12px 14px; }
+}
+#fsBrowse { margin-top:10px; }
+#fsCatalog { margin-top:12px; padding:12px; border:1px solid var(--hui-border); border-radius:10px; }
+.fs-catalog-items { margin-top:10px; max-height:36vh; overflow:auto; }
+.fs-catalog-item { padding:8px 0; border-top:1px solid var(--hui-border); }
+.fs-catalog-item > span { flex:1 1 136px; }
+.fs-catalog-pages { margin-top:8px; justify-content:center; }
+.fs-catalog-pages > .kb-btn:last-child { margin-left:0; }

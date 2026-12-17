@@ -67,6 +67,8 @@ import { runSessionState, sessionName, sessionReplyStatus, sessionTooltip, sideb
 import { displayCopy, displayProjectName, uiText } from "./display-copy.js";
 import { unreadReply, useReadReplies } from "./session-unread.js";
 import ReferenceInput from "./ReferenceInput";
+import FeishuReader from "./FeishuReader";
+import { hasFeishuLink } from "./feishu-link";
 import Participants, { Avatar, authorFor } from "./Participants";
 import IssueContext from "./IssueContext";
 import { insertMention } from "./mentions.js";
@@ -497,6 +499,7 @@ export default function App() {
     [pinnedOpen, setPinnedOpen] = useState(true),
     [pins, setPins] = useState({}),
     [text, setText] = useState(""),
+    [feishuDraft, setFeishuDraft] = useState(null),
     [attachments, setAttachments] = useState([]),
     [pendingAttachments, setPendingAttachments] = useState([]),
     [imagePreview, setImagePreview] = useState(null),
@@ -522,6 +525,7 @@ export default function App() {
     try { localStorage.setItem(environmentVisibilityKey, JSON.stringify(next)); } catch {}
   }
   function startNewChat() {
+    setFeishuDraft(null);
     setSidebarTab("personal");
     setIssueDraft(null);
     setIssueMention(null);
@@ -553,6 +557,21 @@ export default function App() {
   const newDraftSlot = issueDraft && issueDraft.projectId === chat.projectId ? "issue:" + issueDraft.issueId : "new:" + chat.projectId;
   const draftKeyPrefix = `agentflow.native-chat.draft.${chat.user?.id || "guest"}.`;
   const draftKey = draftKeyPrefix + (chat.activeId || newDraftSlot);
+  const readerScope = JSON.stringify([draftKey, chat.projectId, chat.readOnly, chat.user?.isGuest]);
+  const privateReading = feishuDraft?.scope === readerScope;
+  const closeReader = useCallback(() => {
+    setFeishuDraft(null);
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+  }, []);
+  useLayoutEffect(() => {
+    setFeishuDraft((current) => current?.scope === readerScope ? current : null);
+    setDialog((current) => current?.type === "edit" && hasFeishuLink(current.value) ? null : current);
+  }, [readerScope]);
+  function openReader(value, caret = value.length) {
+    setMenu(null);
+    setMention(null);
+    setFeishuDraft({ scope: readerScope, initialText: value, caret });
+  }
   const visibleDraft = useRef(null);
   visibleDraft.current = { key: draftKey, text, attachments, references };
   const approvalOwner = realChat.user?.isGuest ? "guest" : realChat.user?.id;
@@ -573,6 +592,7 @@ export default function App() {
     if (readApproval(scope).mode === mode) saveApproval(scope, null);
   }
   function persistDraft(key, draft) {
+    if (hasFeishuLink(draft.text)) return;
     try {
       localStorage.setItem(key, JSON.stringify(draft));
     } catch {
@@ -886,7 +906,8 @@ export default function App() {
   useEffect(() => {
     if (!chat.user) return;
     const value = readJSON(draftKey, {});
-    setText(value.text || "");
+    // Do not restore Feishu links saved by earlier versions as shared drafts.
+    setText(hasFeishuLink(value.text) ? "" : value.text || "");
     setAttachments(value.attachments || []);
     setReferences(value.references || []);
     draftOrigin.current = value.copiedFrom || null;
@@ -1112,6 +1133,12 @@ export default function App() {
     closeMenu();
   }
   async function submit() {
+    if (privateReading) return;
+    if (hasFeishuLink(text)) {
+      setText("");
+      openReader(text);
+      return;
+    }
     if (!chat.ready || !hasComposerExecutor || uploading || composerLoading || draftReady.current !== draftKey ||
         (!chat.activeId && savingDraftApproval.current)) return;
     follow.current = true;
@@ -2723,7 +2750,7 @@ export default function App() {
                 </IconButton>
               </div>
             ) : null}
-            {chat.missingServerCLI && !chat.busy && (!chat.error || cliInstalled) && !chat.readOnly ? (
+            {!privateReading && chat.missingServerCLI && !chat.busy && (!chat.error || cliInstalled) && !chat.readOnly ? (
               <div className="runtime-cli-notice">
                 <HarnessIcon name="terminal" size={16} aria-hidden="true" />
                 <span role="status" data-i18n-skip="">
@@ -2741,7 +2768,7 @@ export default function App() {
                 ) : null}
               </div>
             ) : null}
-            {needsExecutor ? (
+            {needsExecutor && !privateReading ? (
               <div className="credential-notice" role="status">
                 <HarnessIcon name="terminal" size={16} aria-hidden="true" />
                 <span>添加一个执行器即可开始对话</span>
@@ -2802,6 +2829,9 @@ export default function App() {
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
+                    if (privateReading) return;
+                    const pasted = e.dataTransfer.getData?.("text/plain");
+                    if (pasted && hasFeishuLink(pasted)) return openReader(pasted);
                     void upload([...e.dataTransfer.files]);
                   }}
                 >
@@ -2868,6 +2898,10 @@ export default function App() {
                   onResume={chat.resumeQueue}
                   onSendNow={chat.sendNow}
                 />
+                {privateReading ? (
+                  <FeishuReader key={readerScope} initialText={feishuDraft.initialText}
+                    caret={feishuDraft.caret} user={chat.user} projectName={projectName} onClose={closeReader} />
+                ) : (
                 <div className="composer">
                   {attachments.length || pendingAttachments.length ? (
                     <div className="composer-attachments">
@@ -2939,8 +2973,13 @@ export default function App() {
                     text={text}
                     references={references}
                     mention={mention}
-                    onMentionChange={setMention}
+                    onMentionChange={(trigger) => setMention(hasFeishuLink(trigger?.query) ? null : trigger)}
                     onChange={({ text: nextText, references: nextReferences }) => {
+                      if (hasFeishuLink(nextText)) {
+                        setText("");
+                        openReader(nextText, input.current?.selectionStart);
+                        return;
+                      }
                       setText(nextText);
                       setReferences(nextReferences);
                     }}
@@ -2958,7 +2997,14 @@ export default function App() {
                         e.target.style.height = Math.min(e.target.scrollHeight, 220) + "px";
                       },
                       onPaste: (e) => {
-                        const files = [...e.clipboardData.items]
+                        const pasted = e.clipboardData.getData?.("text/plain");
+                        if (pasted && hasFeishuLink(pasted)) {
+                          e.preventDefault();
+                          const { selectionStart, selectionEnd } = e.currentTarget;
+                          openReader(text.slice(0, selectionStart) + pasted + text.slice(selectionEnd), selectionStart + pasted.length);
+                          return;
+                        }
+                        const files = [...(e.clipboardData.items || [])]
                           .filter((i) => i.kind === "file")
                           .map((i) => i.getAsFile())
                           .filter(Boolean);
@@ -3129,12 +3175,13 @@ export default function App() {
                     ) : null}
                   </footer>
                 </div>
+                )}
                 </div>
               </>
             )}
           </div>
         </div>
-        {!chat.activeId && !chat.readOnly ? (
+        {!chat.activeId && !chat.readOnly && !privateReading ? (
           <section className="home-starters" aria-label="可以这样开始">
             <div className="home-starter-grid">
               {homeStarters.map((starter, index) => (
@@ -3245,6 +3292,9 @@ export default function App() {
                     if (dialog.type === "delete") {
                       await chat.remove(dialog.session.id);
                       closeDialog();
+                    } else if (hasFeishuLink(dialog.value)) {
+                      closeDialog();
+                      openReader(dialog.value);
                     } else {
                       const stored = await chat.edit(
                         dialog.index,
@@ -3262,6 +3312,8 @@ export default function App() {
                 >
                   {dialog.type === "delete"
                     ? "删除"
+                    : hasFeishuLink(dialog.value)
+                      ? uiText("私有读取", "Read privately")
                     : dialog.fork
                       ? "创建并继续"
                       : "保存并重新生成"}
@@ -3346,7 +3398,9 @@ export default function App() {
                 }
               />
               <p className="muted">
-                {dialog.fork
+                {hasFeishuLink(dialog.value)
+                  ? uiText("将打开私有阅读，原消息保持不变。", "Open privately and keep the original message unchanged.")
+                  : dialog.fork
                   ? "创建独立分支，保留原会话。"
                   : "这条消息之后的对话会重新生成，已执行的平台操作不会因此撤回。"}
               </p>

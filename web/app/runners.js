@@ -588,7 +588,7 @@ function renderRunnersView(){
   });
   list.querySelectorAll('[data-runner-auth-help]').forEach(btn=>btn.onclick=()=>afAlert({
     title:lfT('模型认证方式','Model authentication'),
-    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}`
+    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}\n\n${lfT('飞书私有阅读','Private Feishu reader')}\n${lfT('工作台和知识库由服务端使用你在「个人配置」绑定的飞书应用读取。切换机器或沙箱不影响应用身份。当前沙箱内未启用受管 lark-cli。','The workbench and knowledge base read through the server using the Feishu app in your personal settings. Switching runners or sandboxes keeps this identity. Managed lark-cli is unavailable in the sandbox.')}`
   }));
   list.querySelectorAll('[data-runner-key-help]').forEach(btn=>btn.onclick=()=>{
     const provider=btn.dataset.runnerKeyHelp;

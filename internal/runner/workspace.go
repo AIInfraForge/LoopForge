@@ -120,9 +120,6 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	if d.updateReady.Load() {
 		return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "Runner 即将重启，请稍后重试"}
 	}
-	if request.Operation == domain.RunnerWorkspaceOperationFeishuCLI {
-		return d.feishuCLI(ctx, request.Feishu)
-	}
 	if request.Operation == domain.RunnerWorkspaceOperationRootSettings {
 		return d.workspaceRootSettings(ctx, request.WorkspaceRootSettings)
 	}
@@ -622,23 +619,11 @@ func runnerReadWorkspaceFile(root, raw string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	rootHandle, err := os.OpenRoot(root)
-	if err != nil {
-		return "", 0, err
-	}
-	defer rootHandle.Close()
-	file, err := rootHandle.Open(filepath.FromSlash(rel))
+	file, info, err := runtime.OpenWorkspacePreviewFile(root, rel)
 	if err != nil {
 		return "", 0, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("workspace path is not a regular file")
-	}
 	if info.Size() > runnerWorkspaceFileLimit {
 		return "", info.Size(), fmt.Errorf("file exceeds the 1 MiB preview limit")
 	}

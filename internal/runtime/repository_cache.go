@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
@@ -24,6 +23,9 @@ func SetRepositoryCacheRoot(workspaceRoot string) error {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return nil
 	}
+	if os.Geteuid() < 0 {
+		return fmt.Errorf("repository cache unavailable without POSIX ownership checks")
+	}
 	workspace, err := filepath.Abs(workspaceRoot)
 	if err != nil {
 		return err
@@ -36,8 +38,8 @@ func SetRepositoryCacheRoot(workspaceRoot string) error {
 	if err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+	uid, ok := fileOwnerID(info)
+	if !ok || int(uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("repository cache directory must be private and owned by the running user")
 	}
 	scope := sha256.Sum256([]byte(workspace))

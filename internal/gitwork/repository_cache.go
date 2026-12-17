@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"agentflow/internal/procwatch"
@@ -38,7 +37,7 @@ var repositoryCacheName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // Empty when the ID cannot be a directory name.
 func RepositoryCachePath(root, repositoryID string) string {
 	id := strings.TrimSpace(repositoryID)
-	if strings.TrimSpace(root) == "" || !repositoryCacheName.MatchString(id) || strings.Contains(id, "..") {
+	if strings.TrimSpace(root) == "" || !repositoryCacheName.MatchString(id) || strings.Contains(id, "..") || !filepath.IsLocal(id) {
 		return ""
 	}
 	return filepath.Join(root, id+".git")
@@ -205,18 +204,18 @@ func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openRepositoryCacheLock(dir + ".lock")
 	if err != nil {
 		return nil, err
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+		locked, err := tryRepositoryCacheLock(f)
+		if err != nil {
 			_ = f.Close()
 			return nil, err
+		}
+		if locked {
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -226,7 +225,7 @@ func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
 		}
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		unlockRepositoryCache(f)
 		_ = f.Close()
 	}, nil
 }

@@ -4,17 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
 	"github.com/creack/pty"
-	"golang.org/x/sys/unix"
 )
 
 // TerminalPool owns transient PTYs on the machine that owns the workspace.
@@ -234,6 +233,9 @@ func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest,
 	return TerminalResult{ID: req.ID}, nil
 }
 func terminalTTL(req domain.WorkspaceTerminalRequest) (time.Duration, error) {
+	if !hostProcessGroupsAvailable && req.Operation == "open" {
+		return 0, fmt.Errorf("当前系统不支持工作区交互终端：%w", errors.ErrUnsupported)
+	}
 	ttl := 15 * time.Second
 	if !req.ExpiresAt.IsZero() {
 		left := time.Until(req.ExpiresAt) - time.Second
@@ -259,15 +261,7 @@ func terminalSize(req domain.WorkspaceTerminalRequest) *pty.Winsize {
 }
 func (s *workspaceTerminal) stop() {
 	s.once.Do(func() {
-		fg, _ := unix.IoctlGetInt(int(s.file.Fd()), unix.TIOCGPGRP)
-		// Closing the controlling PTY also hangs up the foreground process group.
-		syscall.Kill(-s.cmd.Process.Pid, syscall.SIGHUP)
-		s.file.Close()
-		time.Sleep(100 * time.Millisecond)
-		if fg > 0 {
-			syscall.Kill(-fg, syscall.SIGKILL)
-		}
-		syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		s.stopPTY()
 		if s.release != nil {
 			s.release()
 		}

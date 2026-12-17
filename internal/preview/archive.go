@@ -15,7 +15,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -104,10 +103,11 @@ func writeTarZst(dst io.Writer, entries []fileEntry, maxCompressed int64) (strin
 }
 
 type fileEntry struct {
-	abs  string
-	name string
-	mode os.FileMode
-	size int64
+	workspace string
+	abs       string
+	name      string
+	mode      os.FileMode
+	size      int64
 }
 
 func collectRegularFiles(workspace, root string, limits Limits) ([]fileEntry, int64, error) {
@@ -153,7 +153,7 @@ func collectRegularFiles(workspace, root string, limits Limits) ([]fileEntry, in
 		if _, err := filepath.Rel(workspace, abs); err != nil {
 			return fmt.Errorf("%w: %s", ErrUnsafePath, rel)
 		}
-		entries = append(entries, fileEntry{abs: abs, name: rel, mode: info.Mode(), size: info.Size()})
+		entries = append(entries, fileEntry{workspace: workspace, abs: abs, name: rel, mode: info.Mode(), size: info.Size()})
 		return nil
 	})
 	if err != nil {
@@ -168,7 +168,7 @@ func containsIndex(entries []fileEntry, indexFile string) bool {
 }
 
 func writeTarFile(tw *tar.Writer, item fileEntry) error {
-	src, err := os.Open(item.abs)
+	src, err := openArchiveFile(item)
 	if err != nil {
 		return err
 	}
@@ -213,13 +213,7 @@ func rejectSpecial(path string, info os.FileInfo) error {
 	if mode&(os.ModeDevice|os.ModeNamedPipe|os.ModeSocket|os.ModeCharDevice) != 0 {
 		return fmt.Errorf("%w: special file %s", ErrUnsupportedEntry, path)
 	}
-	if info.IsDir() {
-		return nil
-	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Nlink > 1 {
-		return fmt.Errorf("%w: hardlink %s", ErrUnsupportedEntry, path)
-	}
-	return nil
+	return checkArchiveLinks(path, info)
 }
 
 type countWriter struct {

@@ -60,7 +60,7 @@ func lockToolchain(parent string) (func(), error) {
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, fmt.Errorf("准备工具链目录失败：%w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(parent, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := openLockFile(filepath.Join(parent, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}

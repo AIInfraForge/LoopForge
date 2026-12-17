@@ -65,7 +65,6 @@ services:
       # the address users open from chat links, the maintenance switch and
       # the retention of chat text and records in days (0 keeps forever).
       AGENTFLOW_CREDENTIAL_KEYS: ${AGENTFLOW_CREDENTIAL_KEYS:-}
-      LOOPFORGE_LARK_DOCKER_IMAGE: ${LOOPFORGE_LARK_DOCKER_IMAGE:-}
       AGENTFLOW_PUBLIC_URL: ${AGENTFLOW_PUBLIC_URL:-${LOOPFORGE_PUBLIC_URL:-}}
       AGENTFLOW_BOT_WORKERS_ENABLED: ${AGENTFLOW_BOT_WORKERS_ENABLED:-true}
       AGENTFLOW_BOT_BODY_RETENTION_DAYS: ${AGENTFLOW_BOT_BODY_RETENTION_DAYS:-90}

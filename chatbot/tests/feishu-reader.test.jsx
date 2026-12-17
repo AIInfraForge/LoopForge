@@ -46,7 +46,7 @@ beforeEach(() => {
   read = vi.fn(async () => json(documentData));
   analyze = vi.fn(async (options) => {
     const request = JSON.parse(options.body);
-    return json({ ...binding, requestId: "analysis-1", answer: "仅自己的答案", model: request.model, driver: request.sandbox,
+    return json({ ...binding, requestId: "analysis-1", answer: "仅自己的答案", model: request.model,
       partial: true, warnings: ["附件不可读"] });
   });
   media = vi.fn(async () => ({ ok: true, status: 200, blob: async () => new Blob(["image"], { type: "image/png" }) }));
@@ -252,7 +252,7 @@ function projectChat(extra = {}) {
   Object.assign(chat, {
     user: { ...chat.user, codexApiKeyConfigured: true, claudeCodeApiKeyConfigured: true },
     executor: "codex", model, models: [{ id: model, engine: "codex", name: "GPT" }],
-    projectId: "p1", machinesReady: true, machines: [], defaultRunnerId: "", sandboxes: [],
+    projectId: "p1",
     ...extra,
   });
   return render(<App />);
@@ -265,7 +265,7 @@ test("analysis is an explicit single private request with no chat history, persi
   paste();
   await ready();
   expect(screen.getByText(/数据留存规则由提供方决定/)).toBeInTheDocument();
-  expect(screen.getByText(/项目 · LoopForge 云端 · Docker/)).toBeInTheDocument();
+  expect(screen.getByText(/由平台读取飞书，预览不调用模型/)).toBeInTheDocument();
   expect(screen.queryByText("添加项目代码")).toBeNull();
   expect(analyze).not.toHaveBeenCalled();
   ask();
@@ -273,8 +273,7 @@ test("analysis is an explicit single private request with no chat history, persi
   expect(screen.getByText("附件不可读")).toBeInTheDocument();
   expect(screen.getByText("部分内容未读取")).toBeInTheDocument();
   expect(JSON.parse(analyze.mock.calls[0][0].body)).toEqual({
-    ownerUserId: 17, version: 2, url, question: "请总结这份文档", projectId: "p1", runnerId: "", sandbox: "docker",
-    model, includeMedia: false, paths: [], workspaceRunId: "",
+    ownerUserId: 17, version: 2, url, question: "请总结这份文档", projectId: "p1", model, includeMedia: false,
   });
   expect(analyze).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error" }));
   expect(read).not.toHaveBeenCalled();
@@ -303,19 +302,21 @@ test("preview of a link alone offers an editable summary and requires an explici
   expect(JSON.parse(analyze.mock.calls[0][0].body).question).toContain("请总结这份文档的要点");
 });
 
-test("honors the locked runner, sandbox and workspace, checks path limits and scopes file consent to a single request", async () => {
-  projectChat({
-    activeId: "locked", session: { id: "locked", messages: [], workspaceRunId: "ws1", projectId: "p1",
-      executionTarget: { pool: "runner", runnerId: "mac" } },
-    machines: [{ id: "mac", ownerUserId: 17, name: "自有机器", status: "online" }], defaultRunnerId: "other",
-    workspaceExecution: { executionMode: "runner", executionRunnerId: "mac" },
-    workspaceSandbox: { id: "mac-tools", driver: "seatbelt" },
+function projectWorkspace(extra = {}) {
+  return projectChat({
+    activeId: "locked", session: { id: "locked", messages: [], workspaceRunId: "ws1", projectId: "p1" },
+    workspaceExecution: { projectId: "p1", runId: "ws1" },
+    ...extra,
   });
+}
+
+test("only explicit file consent adds the current project workspace and checked paths to one request", async () => {
+  projectWorkspace();
   paste();
   await ready();
-  expect(screen.getByText(/项目 · 自有机器 · 系统轻量隔离/)).toBeInTheDocument();
   fireEvent.click(screen.getByText("分析图片和文本附件"));
   fireEvent.click(screen.getByText("添加项目代码"));
+  expect(screen.getByText(/只从当前项目工作区读取下列文件/)).toBeInTheDocument();
   const paths = screen.getByLabelText("项目文件路径");
   for (const value of ["/root/file", "../file", "a/../b", "C:\\file", "1\n2\n3\n4\n5\n6"]) {
     fireEvent.change(paths, { target: { value } });
@@ -326,14 +327,18 @@ test("honors the locked runner, sandbox and workspace, checks path limits and sc
   fireEvent.change(paths, { target: { value: "src/a.js\nREADME.md" } });
   shortcut();
   await screen.findByText("仅自己的答案");
-  expect(JSON.parse(analyze.mock.calls[0][0].body)).toMatchObject({
-    runnerId: "mac", workspaceRunId: "ws1", sandbox: "native", includeMedia: true, paths: ["src/a.js", "README.md"],
+  expect(JSON.parse(analyze.mock.calls[0][0].body)).toEqual({
+    ownerUserId: 17, version: 2, url, question: "请总结这份文档", projectId: "p1", model,
+    workspaceRunId: "ws1", includeMedia: true, paths: ["src/a.js", "README.md"],
   });
   fireEvent.click(screen.getByText("总结文档"));
   expect(screen.getByText("分析图片和文本附件")).toHaveAttribute("aria-pressed", "false");
   ask();
   await screen.findByText("仅自己的答案");
-  expect(JSON.parse(analyze.mock.calls[1][0].body)).toMatchObject({ workspaceRunId: "", includeMedia: false, paths: [] });
+  const second = JSON.parse(analyze.mock.calls[1][0].body);
+  expect(second.includeMedia).toBe(false);
+  expect(second).not.toHaveProperty("workspaceRunId");
+  expect(second).not.toHaveProperty("paths");
 });
 
 test.each(["shared", "machine"])("requires an explicit personal catalog choice instead of %s credentials", async (source) => {
@@ -359,11 +364,11 @@ test.each(["shared", "machine"])("requires an explicit personal catalog choice i
 });
 
 test.each([
-  { projectId: "" }, { session: { shared: true, messages: [] } }, { machinesReady: false },
-  { defaultRunnerId: "shared", machines: [{ id: "shared", ownerUserId: 34, status: "online" }] },
-  { defaultRunnerId: "mine", machines: [{ id: "mine", ownerUserId: 17, sharedProjectIds: ["p2"], status: "online" }] },
-  { defaultRunnerId: "offline", machines: [{ id: "offline", ownerUserId: 17, status: "offline" }] },
-])("never analyzes an unavailable execution context, but keeps preview available", async (extra) => {
+  { projectId: "" }, { session: { shared: true, messages: [] } },
+  { activeId: "changed", session: { id: "other", messages: [], projectId: "p1" } },
+  { activeId: "foreign", session: { id: "foreign", messages: [], projectId: "other-project" } },
+  { projects: [{ id: "p1", ownerId: 42, members: [] }] },
+])("protects the project and session boundary while keeping the private preview", async (extra) => {
   projectChat(extra);
   paste();
   await ready();
@@ -372,7 +377,7 @@ test.each([
   expect(screen.getByLabelText("私有读取")).toBeEnabled();
 });
 
-test.each(["cancel", "owner", "project", "environment", "disable", "timeout"])("ignores late analysis after %s", async (what) => {
+test.each(["cancel", "owner", "project", "session", "lost model", "disable", "timeout"])("ignores late analysis after %s", async (what) => {
   let finish;
   analyze.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   const view = projectChat();
@@ -383,7 +388,8 @@ test.each(["cancel", "owner", "project", "environment", "disable", "timeout"])("
   if (what === "cancel") fireEvent.click(screen.getByText("取消"));
   if (what === "owner") chat.user = { id: 91 };
   if (what === "project") chat.projectId = "p2";
-  if (what === "environment") chat.defaultRunnerId = "other";
+  if (what === "session") Object.assign(chat, { activeId: "other", session: { id: "other", messages: [], projectId: "p1" } });
+  if (what === "lost model") chat.user = { ...chat.user, codexApiKeyConfigured: false };
   if (what === "disable") fireEvent(window, new StorageEvent("storage", { key: "agentflow.feishu-app-changed" }));
   if (what === "timeout") {
     act(() => vi.advanceTimersByTime(125000));
@@ -391,7 +397,7 @@ test.each(["cancel", "owner", "project", "environment", "disable", "timeout"])("
   }
   view.rerender(<App />);
   expect(analyze.mock.calls[0][0].signal.aborted).toBe(true);
-  await act(async () => finish(json({ ...binding, requestId: "stale", model, driver: "docker", answer: "迟到的结果" })));
+  await act(async () => finish(json({ ...binding, requestId: "stale", model, answer: "迟到的结果" })));
   expect(screen.queryByText("迟到的结果")).toBeNull();
   expect(chat.send).not.toHaveBeenCalled();
 });
@@ -403,17 +409,17 @@ test("denied or mismatched answers cannot replace the current private context", 
   analyze.mockResolvedValueOnce(json({ error: "访问已撤销" }, 403));
   ask();
   expect(await screen.findByRole("alert")).toHaveTextContent("访问已撤销");
-  analyze.mockResolvedValueOnce(json({ ...binding, requestId: "unknown", model, driver: "native", answer: "错误环境" }));
+  analyze.mockResolvedValueOnce(json({ ...binding, requestId: "unknown", model: "codex:other", answer: "错误模型" }));
   ask();
   await screen.findByText(/无法核对分析结果/);
-  expect(screen.queryByText("错误环境")).toBeNull();
-  analyze.mockResolvedValueOnce(json({ ...binding, version: 3, requestId: "old", model, driver: "docker", answer: "旧版本" }));
+  expect(screen.queryByText("错误模型")).toBeNull();
+  analyze.mockResolvedValueOnce(json({ ...binding, version: 3, requestId: "old", model, answer: "旧版本" }));
   ask();
   await screen.findByLabelText("消息");
   expect(screen.queryByText("旧版本")).toBeNull();
 });
 
-test("English analysis discloses the provider and respects a selected native sandbox without a workspace", async () => {
+test("English analysis explains platform reading and provider retention", async () => {
   const lang = document.documentElement.dataset.lang;
   document.documentElement.dataset.lang = "en";
   try {
@@ -421,13 +427,69 @@ test("English analysis discloses the provider and respects a selected native san
     paste();
     await ready();
     expect(screen.getByText(/Its data retention policy applies/)).toBeInTheDocument();
-    expect(screen.getByText(/Native sandbox/)).toBeInTheDocument();
+    expect(screen.getByText(/The platform reads Feishu/)).toBeInTheDocument();
     expect(screen.queryByText("Add project files")).toBeNull();
     fireEvent.click(screen.getByText("Analyze privately"));
     await screen.findByText("仅自己的答案");
-    expect(JSON.parse(analyze.mock.calls[0][0].body)).toMatchObject({ sandbox: "native", paths: [], workspaceRunId: "" });
+    expect(JSON.parse(analyze.mock.calls[0][0].body)).not.toHaveProperty("sandbox");
   } finally {
     if (lang == null) delete document.documentElement.dataset.lang;
     else document.documentElement.dataset.lang = lang;
+  }
+});
+
+test.each([
+  ["no Runner", { machinesReady: false, machines: [], machineError: "服务不可用" }],
+  ["offline Runner", { defaultRunnerId: "offline", machines: [{ id: "offline", ownerUserId: 17, status: "offline" }] }],
+  ["shared Runner", { defaultRunnerId: "shared", machines: [{ id: "shared", ownerUserId: 42, status: "online" }] }],
+  ["missing sandbox", { sandboxProfileId: "missing", sandboxes: [], machineSaving: true, sandboxBusy: true }],
+])("analyzes on the platform with %s and no workspace metadata", async (_, extra) => {
+  projectChat(extra);
+  paste();
+  await ready();
+  shortcut();
+  await screen.findByText("仅自己的答案");
+  expect(JSON.parse(analyze.mock.calls[0][0].body)).toEqual({
+    ownerUserId: 17, version: 2, url, question: "请总结这份文档", projectId: "p1", model, includeMedia: false,
+  });
+  expect(fetch.mock.calls.some(([path]) => /runner-check|\/runners|\/sandboxes/.test(path))).toBe(false);
+});
+
+test.each([
+  { workspaceExecution: null },
+  { workspaceExecutionError: "工作区暂时不可用" },
+  { workspaceExecution: { projectId: "other" } },
+  { workspaceExecution: { projectId: "p1", runId: "other" } },
+  { workspaceExecution: { projectId: "p1", workspaceRunId: "other" } },
+])("a missing or mismatched workspace only removes the file option", async (extra) => {
+  projectWorkspace(extra);
+  paste();
+  await ready();
+  expect(screen.queryByText("添加项目代码")).toBeNull();
+  ask();
+  await screen.findByText("仅自己的答案");
+  const body = JSON.parse(analyze.mock.calls[0][0].body);
+  expect(body).not.toHaveProperty("paths");
+  expect(body).not.toHaveProperty("workspaceRunId");
+});
+
+test.each([false, true])("workspace changes cancel only requests with selected code (%s)", async (withCode) => {
+  let finish;
+  analyze.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const view = projectWorkspace();
+  paste();
+  await ready();
+  fireEvent.click(screen.getByText("添加项目代码"));
+  if (withCode) fireEvent.change(screen.getByLabelText("项目文件路径"), { target: { value: "src/a.js" } });
+  ask();
+  Object.assign(chat, { defaultRunnerId: "other", sandboxProfileId: "changed", workspaceExecution: null,
+    modelCredentialSource: "执行机器本机登录", modelCatalog: chat.models });
+  view.rerender(<App />);
+  expect(analyze.mock.calls[0][0].signal.aborted).toBe(withCode);
+  await act(async () => finish(json({ ...binding, requestId: "id", model, answer: "独立分析结果" })));
+  if (withCode) expect(screen.queryByText("独立分析结果")).toBeNull();
+  else {
+    expect(screen.getByText("独立分析结果")).toBeInTheDocument();
+    expect(JSON.parse(analyze.mock.calls[0][0].body)).not.toHaveProperty("workspaceRunId");
   }
 });

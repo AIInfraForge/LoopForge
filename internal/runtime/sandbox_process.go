@@ -260,14 +260,7 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 		// The host root is bound read-only. Mask the actual targets after
 		// all other binds so read access cannot expose local CLI state.
 		for _, path := range hostLarkPaths() {
-			if info, err := os.Stat(path); err == nil {
-				if info.Mode().IsRegular() {
-					args = append(args[:len(args)-1], "--ro-bind", "/dev/null", seatbeltResolvePath(path), "--")
-					continue
-				}
-				if !info.IsDir() {
-					continue
-				}
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
 				abs, err := filepath.Abs(path)
 				if err != nil {
 					return nil, err

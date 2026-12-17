@@ -21,7 +21,6 @@ import (
 // interactive reader. No workflow ID, recipient or inherited grant is accepted.
 type feishuLoopRuntime interface {
 	analysisScope(int64, feishuAnalysis) (string, error)
-	checkFeishuIsolation(context.Context, int64, string, string) domain.RunnerFeishuCheck
 	analyzePrivate(context.Context, int64, feishuAnalysis, func() bool) (feishuAnswer, error)
 	verifyResource(context.Context, int64, feishuAnalysis, ...string) error
 }
@@ -38,9 +37,15 @@ func (h *feishuHandlers) registerLoopRoutes(g gin.IRouter, runtime feishuLoopRun
 	g.POST("/loops/:id/result", func(c *gin.Context) { h.loopResult(c, runtime) })
 }
 
+// A previous grant did not authorize platform execution. Keep its AAD readable
+// for revocation, but never infer consent from matching input or scope. Only
+// explicit creation of a new schedule issues the current grant version.
+const platformLoopGrantVersion = 2
+
 type feishuLoopGrant struct {
-	Input feishuAnalysis
-	Scope string
+	GrantVersion int
+	Input        feishuAnalysis
+	Scope        string
 }
 
 // Binding ciphertext to the owner, immutable schedule and application prevents
@@ -72,6 +77,9 @@ func openLoopData(keys *credcrypt.Keyring, sealed, aad string, dst any) bool {
 }
 
 func (grant feishuLoopGrant) valid(runtime feishuLoopRuntime, v domain.FeishuLoop) bool {
+	if grant.GrantVersion != platformLoopGrantVersion {
+		return false
+	}
 	in := grant.Input
 	if grant.Scope == "" || in.Version != v.AppVersion || in.IncludeMedia || len(in.Paths) != 0 || in.WorkspaceRunID != "" || in.ProjectID == "" || in.Question == "" || in.Model == "" {
 		return false
@@ -81,7 +89,7 @@ func (grant feishuLoopGrant) valid(runtime feishuLoopRuntime, v domain.FeishuLoo
 }
 
 func loopDenied(c *gin.Context) {
-	feishuError(c, 403, "feishu_loop_denied", "任务已停止、授权已变化或原文不可用。请核对任务和文档权限。")
+	feishuError(c, 403, "feishu_loop_denied", "任务已停止、授权已变化或原文不可用。请核对文档权限。授权失效时，请新建任务并重新确认。")
 }
 
 // The creation payload is a strict subset of interactive analysis. A recurring
@@ -96,8 +104,6 @@ func (h *feishuHandlers) createLoop(c *gin.Context, runtime feishuLoopRuntime) {
 		URL             string    `json:"url"`
 		Question        string    `json:"question"`
 		ProjectID       string    `json:"projectId"`
-		RunnerID        string    `json:"runnerId"`
-		Sandbox         string    `json:"sandbox"`
 		Model           string    `json:"model"`
 		Version         int64     `json:"version"`
 		IntervalMinutes int       `json:"intervalMinutes"`
@@ -106,10 +112,12 @@ func (h *feishuHandlers) createLoop(c *gin.Context, runtime feishuLoopRuntime) {
 	if !feishuBoundedInput(c, actor, &input, &input.feishuOwner, 40<<10) {
 		return
 	}
-	in := feishuAnalysis{URL: strings.TrimSpace(input.URL), Question: strings.TrimSpace(input.Question), ProjectID: strings.TrimSpace(input.ProjectID),
-		RunnerID: strings.TrimSpace(input.RunnerID), Sandbox: strings.TrimSpace(input.Sandbox), Model: strings.TrimSpace(input.Model), Version: input.Version}
-	if in.ProjectID == "" || in.Model == "" || in.Question == "" || in.Version <= 0 || feishu.ValidateURL(in.URL) != nil || (in.Sandbox != "docker" && in.Sandbox != "native") {
-		feishuError(c, 400, "feishu_loop_input", "请选择项目、执行环境和个人模型，并填写固定飞书链接及问题。")
+	in := feishuAnalysis{
+		URL: strings.TrimSpace(input.URL), Question: strings.TrimSpace(input.Question),
+		ProjectID: strings.TrimSpace(input.ProjectID), Model: strings.TrimSpace(input.Model), Version: input.Version,
+	}
+	if in.ProjectID == "" || in.Model == "" || in.Question == "" || in.Version <= 0 || feishu.ValidateURL(in.URL) != nil {
+		feishuError(c, 400, "feishu_loop_input", "请选择项目和个人模型，并填写固定飞书链接及问题。")
 		return
 	}
 	event := newFeishuAudit(actor.id, "loop-create")
@@ -122,7 +130,7 @@ func (h *feishuHandlers) createLoop(c *gin.Context, runtime feishuLoopRuntime) {
 	defer func() { <-h.slots }()
 	scope, err := runtime.analysisScope(actor.id, in)
 	if err != nil || scope == "" {
-		feishuError(c, 403, "feishu_loop_scope", "请检查当前项目、应用、本人执行机器和个人模型配置。")
+		feishuError(c, 403, "feishu_loop_scope", "请检查当前项目、应用和个人模型配置。")
 		return
 	}
 	keys, err := credcrypt.FromEnv()
@@ -130,7 +138,7 @@ func (h *feishuHandlers) createLoop(c *gin.Context, runtime feishuLoopRuntime) {
 		feishuConfigError(c)
 		return
 	}
-	grant := feishuLoopGrant{Input: in, Scope: scope}
+	grant := feishuLoopGrant{GrantVersion: platformLoopGrantVersion, Input: in, Scope: scope}
 	v.SealedInput, err = sealLoopData(keys, grant, loopGrantAAD(v))
 	if err != nil {
 		feishuConfigError(c)
@@ -138,11 +146,6 @@ func (h *feishuHandlers) createLoop(c *gin.Context, runtime feishuLoopRuntime) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
 	defer cancel()
-	event.Stage = "isolation"
-	if !runtime.checkFeishuIsolation(ctx, actor.id, in.RunnerID, in.Sandbox).Ready {
-		feishuError(c, 503, "feishu_isolation", errFSIsolation.Error())
-		return
-	}
 	if !h.live(c, actor, v.AppVersion) {
 		return
 	}
@@ -221,7 +224,7 @@ func (h *feishuHandlers) listLoops(c *gin.Context, runtime feishuLoopRuntime) {
 		}
 		item["projectId"], item["projectName"] = in.ProjectID, project.Name
 		item["url"], item["question"] = in.URL, in.Question
-		item["runnerId"], item["sandbox"], item["model"] = in.RunnerID, in.Sandbox, in.Model
+		item["model"] = in.Model
 		item["hasResult"] = v.State == domain.FeishuLoopReady
 		if v.State != domain.FeishuLoopRunning {
 			item["nextRunAt"] = time.UnixMicro(v.NextRunUS).UTC()
@@ -287,15 +290,18 @@ func (h *feishuHandlers) loopResult(c *gin.Context, runtime feishuLoopRuntime) {
 	}
 	keys, err := credcrypt.FromEnv()
 	var grant feishuLoopGrant
-	var answer feishuAnswer
-	if err != nil || keys == nil || !openLoopData(keys, v.SealedInput, loopGrantAAD(v), &grant) ||
-		!openLoopData(keys, v.SealedResult, loopResultAAD(v), &answer) {
+	if err != nil || keys == nil || !openLoopData(keys, v.SealedInput, loopGrantAAD(v), &grant) {
 		feishuConfigError(c)
 		return
 	}
 	if !grant.valid(runtime, v) {
 		_ = h.repo.RevokeFeishuLoop(v)
 		loopDenied(c)
+		return
+	}
+	var answer feishuAnswer
+	if !openLoopData(keys, v.SealedResult, loopResultAAD(v), &answer) {
+		feishuConfigError(c)
 		return
 	}
 	auditAnalysis(&event, grant.Input)

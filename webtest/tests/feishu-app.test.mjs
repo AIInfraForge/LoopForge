@@ -49,6 +49,7 @@ test('only tested credentials can be saved, no secret or project is sent when bi
   await click('#fsSave');
   assert.deepEqual(calls('PUT','')[0].body, {ownerUserId:7,ticket:'once'});
   assert.equal($('#fsSecret'), null);
+  assert.match($('#feishuAppPanel').textContent, /平台.*无需另装工具.*仅本人使用/);
   assert.match($('#feishuAppPanel').textContent, /所有项目/);
   assert.doesNotMatch($('#feishuAppPanel').innerHTML, /example-secret|once/);
   assert.ok(window.localStorage.getItem('agentflow.feishu-app-changed'));

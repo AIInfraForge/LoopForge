@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/feishu"
-	"agentflow/internal/feishucli"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,8 +20,6 @@ type feishuAnalysis struct {
 	URL            string   `json:"url"`
 	Question       string   `json:"question"`
 	ProjectID      string   `json:"projectId"`
-	RunnerID       string   `json:"runnerId"`
-	Sandbox        string   `json:"sandbox"`
 	Model          string   `json:"model"`
 	Version        int64    `json:"version"`
 	IncludeMedia   bool     `json:"includeMedia"`
@@ -34,7 +30,6 @@ type feishuAnalysis struct {
 type feishuAnswer struct {
 	Answer         string   `json:"answer"`
 	Model          string   `json:"model"`
-	Driver         string   `json:"driver"`
 	RequestID      string   `json:"requestId"`
 	Partial        bool     `json:"partial"`
 	Warnings       []string `json:"warnings"`
@@ -49,9 +44,8 @@ func withFeishuOrigin(ctx context.Context, source, instance string) context.Cont
 }
 
 var (
-	errFSChanged     = errors.New("账号、授权、任务或执行环境已变更，请重新确认。")
+	errFSChanged     = errors.New("账号、授权或所选资料已变更，请重新确认。")
 	errFSProject     = errors.New("请在有权访问的项目内使用私有分析。")
-	errFSIsolation   = errors.New("受管飞书 CLI 未就绪或隔离校验失败，请到执行机器查看检查结果。")
 	errFSCredentials = errors.New("无法使用本人的飞书应用，请检查启用状态和密钥。")
 	errFSSource      = errors.New("文档内容、附件或权限已变化，请重新读取。")
 	errFSBusy        = errors.New("飞书分析请求较多，请稍后重试。")
@@ -83,7 +77,10 @@ func (h *feishuHandlers) analyze(c *gin.Context) {
 	}
 	ctx := withFeishuOrigin(req.Context(), "browser", actor.session)
 	answer, err := h.analyzePrivate(ctx, actor.id, input.feishuAnalysis, live)
-	if _, ok := h.authorize(c); !ok {
+	if current, ok := h.authorize(c); !ok {
+		return
+	} else if current != actor {
+		feishuError(c, 403, "feishu_account_changed", "登录状态已变更。")
 		return
 	}
 	if err != nil {
@@ -93,8 +90,6 @@ func (h *feishuHandlers) analyze(c *gin.Context) {
 			status, code = 429, "feishu_busy"
 		case errors.Is(err, errFSChanged):
 			status, code = 409, "feishu_version"
-		case errors.Is(err, errFSIsolation):
-			status, code = 503, "feishu_isolation"
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 			feishuError(c, 408, "feishu_timeout", "分析已取消或超时，请重新发起。")
 			return
@@ -117,9 +112,10 @@ func (h *feishuHandlers) analyze(c *gin.Context) {
 }
 
 type analysisIdentity struct {
-	user  domain.User
-	app   domain.FeishuApp
-	scope string
+	user      domain.User
+	app       domain.FeishuApp
+	scope     string
+	workspace analysisWorkspaceRef
 }
 
 // A missing project never becomes a public project. Use the existing membership
@@ -128,9 +124,6 @@ func (h *feishuHandlers) analysisIdentity(owner int64, in feishuAnalysis) (analy
 	var empty analysisIdentity
 	if owner <= 0 || in.ProjectID == "" || len(in.ProjectID) > 256 || in.ProjectID != strings.TrimSpace(in.ProjectID) {
 		return empty, errFSProject
-	}
-	if len(in.RunnerID) > 256 || in.RunnerID != strings.TrimSpace(in.RunnerID) || (in.Sandbox != "native" && in.Sandbox != "docker") {
-		return empty, errFSIsolation
 	}
 	if strings.TrimSpace(in.Question) == "" || len(in.Question) > 16<<10 || len(in.Model) > 256 || strings.ContainsRune(in.Question, 0) {
 		return empty, errFeishuModelInput
@@ -155,31 +148,20 @@ func (h *feishuHandlers) analysisIdentity(owner int64, in feishuAnalysis) (analy
 	if err != nil {
 		return empty, err
 	}
-	var runnerIdentity string
-	if in.RunnerID != "" {
-		runner, exists := h.repo.Runner(in.RunnerID)
-		if !exists || runner.OwnerUserID != owner || len(runner.SharedProjectIDs) > 0 || runner.SessionTokenHash == "" {
-			return empty, errFSIsolation
-		}
-		runnerIdentity = feishuHash(runner.SessionTokenHash)
-	}
 	workspace, err := h.analysisWorkspace(owner, in)
 	if err != nil {
 		return empty, err
 	}
-	// Bind once to the user's actual app, provider endpoint/key, machine,
-	// question and exact approved sources. Never serialize credentials.
-	encoded, _ := json.Marshal([]any{feishucli.Version, owner, app.AppID, app.SecretVersion, modelHash, runnerIdentity, workspace.Generation, in})
-	return analysisIdentity{user: user, app: app, scope: feishuHash(string(encoded))}, nil
+	// The server owns the authorization for one invocation. The actual
+	// provider and allowed sources must remain unchanged through delivery.
+	// No document-only request depends on the machine selected in chat.
+	encoded, _ := json.Marshal([]any{"feishu-platform/v1", owner, app.AppID, app.SecretVersion, modelHash, workspace, in})
+	return analysisIdentity{user: user, app: app, scope: feishuHash(string(encoded)), workspace: workspace}, nil
 }
 
 func (h *feishuHandlers) analysisScope(owner int64, in feishuAnalysis) (string, error) {
 	id, err := h.analysisIdentity(owner, in)
 	return id.scope, err
-}
-func (h *feishuHandlers) validateAnalysis(owner int64, in feishuAnalysis) error {
-	_, err := h.analysisScope(owner, in)
-	return err
 }
 
 // No prompt, link, file name, text, provider errors or credentials in audit logs.
@@ -199,8 +181,8 @@ func (h *feishuHandlers) analyzePrivate(parent context.Context, owner int64, in 
 	defer func() {
 		event.Stage, event.Success = stage, err == nil && answer.RequestID == requestID
 		h.recordAudit(event)
-		log.Printf("feishu analysis request=%s actor=%d source=%s context=%s project=%s resource=%s runner=%s version=%d stage=%s success=%t",
-			requestID, owner, origin.source, feishuHash(origin.instance)[:16], feishuHash(in.ProjectID)[:16], feishuHash(in.URL)[:16], feishuHash(in.RunnerID)[:16], in.Version, stage, event.Success)
+		log.Printf("feishu analysis request=%s actor=%d source=%s context=%s project=%s resource=%s version=%d stage=%s success=%t",
+			requestID, owner, origin.source, feishuHash(origin.instance)[:16], event.ProjectHash, event.ResourceHash, in.Version, stage, event.Success)
 	}()
 	select {
 	case h.slots <- struct{}{}:
@@ -218,40 +200,20 @@ func (h *feishuHandlers) analyzePrivate(parent context.Context, owner int64, in 
 		return answer, err
 	}
 	event.AppHash = feishuAuditHash(id.app.AppID)
-	stage = "isolation"
-	var pinned *runnerControlConn
-	var session string
-	if in.RunnerID != "" {
-		pinned, session, err = h.feishuConnection(owner, in.RunnerID)
-		if err != nil {
-			return answer, errFSIsolation
-		}
-	}
+	// This closure lives only for this authenticated browser call or
+	// database-claimed schedule. It is never sent to a client or Runner.
 	current := func() bool {
 		if ctx.Err() != nil || !live() {
 			return false
 		}
-		if pinned != nil {
-			conn, active, e := h.feishuConnection(owner, in.RunnerID)
-			if e != nil || conn != pinned || active != session {
-				return false
-			}
-		}
 		scope, e := h.analysisScope(owner, in)
 		return e == nil && scope == id.scope
-	}
-	scope := []byte(fmt.Sprintf("%s/%s/%s/%s", requestID, origin.source, feishuHash(origin.instance), id.scope))
-	lease, frame := feishucli.Issue(scope, in.IncludeMedia)
-	defer clear(frame)
-	reply, err := h.launch(ctx, owner, in.RunnerID, in.Sandbox, frame)
-	if err != nil || lease.Redeem(reply, scope) != nil {
-		return answer, errFSIsolation
 	}
 	if !current() {
 		return answer, errFSChanged
 	}
 	stage = "read"
-	code, err := h.analysisCode(ctx, owner, in)
+	code, err := h.analysisCode(ctx, id.workspace, in.Paths, current)
 	if err != nil {
 		return answer, err
 	}
@@ -283,7 +245,7 @@ func (h *feishuHandlers) analyzePrivate(parent context.Context, owner int64, in 
 		return answer, errFSChanged
 	}
 	warnings = append(warnings, notes...)
-	return feishuAnswer{Answer: text, RequestID: requestID, Model: in.Model, Driver: in.Sandbox, Warnings: warnings, Partial: len(warnings) > 0, ResourceDigest: digest}, nil
+	return feishuAnswer{Answer: text, RequestID: requestID, Model: in.Model, Warnings: warnings, Partial: len(warnings) > 0, ResourceDigest: digest}, nil
 }
 
 // Cancel slow upstream model calls when a browser logs out or an authorization

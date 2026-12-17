@@ -2,55 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, settle } from '../lib/load-app.mjs';
 
-test('Feishu isolation probes only run on demand and show status from the pinned runner', async t => {
+test('runner cards and authentication help need no Feishu setup or isolation probes', async t => {
   const app = await loadApp();
   t.after(app.close);
-  const endpoint = '/api/me/feishu-app/runner-check';
   app.router.get('/api/runners', [
-    {id:'mine', name:'Laptop', ownerUserId:1, status:'online'},
+    {id:'mine', name:'Laptop', ownerUserId:1, status:'online', runtimes:[{provider:'codex',status:'online',authMode:'local'}]},
     {id:'shared', name:'Shared', ownerUserId:1, status:'online', sharedProjectIds:['project-1']},
     {id:'offline', name:'Offline', ownerUserId:1, status:'offline'},
     {id:'other', name:'Other', ownerUserId:2, status:'online'},
   ]);
   app.router.get('/api/runners/default', {platformRunner:{name:'Platform runner',status:'online'}});
   app.router.post('/api/runners/bind-codes', { code:'BIND', expiresAt:'2099-01-01T00:00:00Z' });
-  app.router.post(endpoint, ({body}) => ({
-    ...body, version:'loopforge-lark/1', ready:body.mode==='docker', reason:body.mode==='docker'?'':'native_unavailable',
-  }));
   await app.evaluate("state.currentUser={id:1}; state.currentView='runners'; refreshRunners()");
-  const check = id => app.document.querySelector('[data-runner-feishu-check="'+id+'"]');
-  const calls = () => app.router.calls.filter(c => c.path===endpoint).map(c=>c.body);
-  assert.deepEqual(calls(),[]);
-  assert.equal(check('other'),null);
-  assert.ok(check('offline').disabled);
-  assert.ok(check('shared').disabled);
-  assert.ok(!check('mine').disabled);
-  const mine = check('mine');
-  mine.click();
-  mine.click();
-  await settle(5);
-  assert.deepEqual(calls(), [
-    {ownerUserId:1,runnerId:'mine',mode:'docker'},
-    {ownerUserId:1,runnerId:'mine',mode:'native'},
-  ]);
-  const message = () => app.document.querySelector('#confirmMessage').textContent;
-  assert.match(message(),/Laptop/);
-  assert.match(message(),/Docker · loopforge-lark\/1 · 已就绪/);
-  assert.match(message(),/系统轻量隔离不可用/);
-  app.document.querySelector('#confirmOkBtn').click();
-  await settle(5);
-  app.router.post(endpoint, ({body}) => ({
-    ...body, ownerUserId:2, version:'wrong-owner', ready:true,
-  }));
-  check('').click();
-  await settle(5);
-  assert.deepEqual(calls().slice(2),[
-    {ownerUserId:1,runnerId:'',mode:'docker'},
-    {ownerUserId:1,runnerId:'',mode:'native'},
-  ]);
-  assert.doesNotMatch(message(), /已就绪|wrong-owner/);
-  assert.match(message(), /检查未完成/);
-  app.document.querySelector('#confirmOkBtn').click();
-  await settle(3);
-  assert.equal(app.router.calls.filter(c => c.path.startsWith('/api/me/feishu-app') && c.path!==endpoint).length, 0);
+  const $ = sel => app.document.querySelector(sel);
+  assert.ok($('.runner-platform-card'));
+  assert.ok($('[data-runner-workspace-root="mine"]'));
+  assert.ok($('[data-runner-share="shared"]'));
+  assert.ok($('[data-remove-runner="offline"]'));
+  assert.equal($('[data-runner-feishu-check]'),null);
+  for (const card of app.document.querySelectorAll('.runner-card')) {
+    assert.doesNotMatch(card.textContent, /飞书|Feishu|lark-cli/i);
+  }
+  $('[data-runner-auth-help]').click();
+  await settle();
+  assert.match($('#confirmMessage').textContent,/LoopForge 平台.*个人配置.*飞书应用/);
+  assert.doesNotMatch($('#confirmMessage').textContent,/lark-cli|隔离检查/);
+  $('#confirmOkBtn').click();
+  await settle();
+  assert.equal(app.router.calls.some(c => c.path.startsWith('/api/me/feishu-app')),false);
 });

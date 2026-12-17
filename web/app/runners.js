@@ -356,59 +356,6 @@ async function loadProjectRunnerOptions(select,projectId,selected,inheritedLabel
       render([],select.value,lfT('无法加载已绑定的机器','Could not load the bound machine'));
   }
 }
-const runnerFeishuChecking = new Set();
-function runnerFeishuCheckHTML(runner, platform = false) {
-  if (!state.currentUser?.id || state.currentUser.isGuest || (!platform && runner.ownerUserId !== state.currentUser.id)) return '';
-  const id = platform ? '' : runner.id;
-  const busy = runnerFeishuChecking.has(id);
-  const reason = !platform && runner.sharedProjectIds?.length
-    ? lfT('飞书隔离仅支持未共享的个人机器','Feishu isolation requires an unshared personal machine')
-    : runner.status !== 'online' ? lfT('执行机器离线','Runner offline') : '';
-  return `<button class="button ghost small" type="button" data-runner-feishu-check="${escapeHTML(id)}" aria-haspopup="dialog"
-    ${reason ? `title="${escapeHTML(reason)}"` : ''} ${busy || reason ? 'disabled' : ''}>${busy ? lfT('正在检查隔离…','Checking isolation…') : lfT('飞书隔离检查','Check Feishu isolation')}</button>`;
-}
-function runnerFeishuReason(code) {
-  switch (code) {
-    case 'runner_unavailable': return lfT('需要本人的在线、未共享机器','Requires your own online, unshared runner');
-    case 'channel_unavailable': return lfT('请检查 Runner 版本及 TLS 直连通道','Check the runner version and direct TLS connection');
-    case 'cli_unavailable': return lfT('受管 CLI 不可用，请检查安装路径、权限与摘要','Check the managed CLI path, permissions and checksum');
-    case 'docker_unavailable': return lfT('请检查 Docker 及受管镜像','Check Docker and the managed image');
-    case 'native_unavailable': return lfT('系统轻量隔离不可用','Native isolation unavailable');
-    case 'isolation_failed': return lfT('隔离进程未通过运行检查','The isolated process failed its execution check');
-    default: return lfT('检查未完成，请重试','Check incomplete. Try again.');
-  }
-}
-async function checkRunnerFeishu(button) {
-  const runnerId = button.dataset.runnerFeishuCheck;
-  const ownerUserId = state.currentUser?.id;
-  if (!ownerUserId || state.currentUser.isGuest || runnerFeishuChecking.has(runnerId)) return;
-  runnerFeishuChecking.add(runnerId);
-  button.disabled = true;
-  button.textContent = lfT('正在检查隔离…','Checking isolation…');
-  const inspect = async mode => {
-    const name = mode === 'docker' ? 'Docker' : lfT('系统轻量隔离','Native isolation');
-    const result = await api('/api/me/feishu-app/runner-check', {
-      method:'POST', body:JSON.stringify({ownerUserId, runnerId, mode}),
-    }).catch(() => null);
-    if (!result || result.ownerUserId !== ownerUserId || result.runnerId !== runnerId || result.mode !== mode) {
-      return `${name} · ${runnerFeishuReason()}`;
-    }
-    const version = result.version ? ` · ${result.version}` : '';
-    const ready = result.ready === true && !!version && !result.reason;
-    const message = ready ? lfT('已就绪','Ready') : runnerFeishuReason(result.reason);
-    return `${name}${version} · ${message}`;
-  };
-  try {
-    const lines = await Promise.all(['docker','native'].map(inspect));
-    if (state.currentUser?.id === ownerUserId && activeViewName() === 'runners') {
-      const target = runnerId ? state.runners?.find(r => r.id===runnerId)?.name : platformRunnerLabel();
-      await afAlert({title:lfT('飞书隔离检查','Feishu isolation check'),message:[target,...lines].join('\n')});
-    }
-  } finally {
-    runnerFeishuChecking.delete(runnerId);
-    if (activeViewName()==='runners') renderRunnersView();
-  }
-}
 
 // The server always names the platform runner domain.PlatformRunnerName; show it in the page language.
 function platformRunnerLabel(){
@@ -430,7 +377,6 @@ function platformRunnerCardHTML(runner,isDefault,canSetDefault){
       <span class="runner-platform-sep" aria-hidden="true"></span>
       ${limit}
       ${runnerPrivilegedSandboxHTML(runner,runner.canEditLimit,true)}
-      ${runnerFeishuCheckHTML(runner,true)}
       ${canSetDefault?`<button type="button" class="button small ${isDefault?'ghost':'hui-btn-soft'}" data-runner-platform-default>${isDefault?'清除项目默认':'设为项目默认'}</button>`:''}
     </div>
   </article>`;
@@ -566,7 +512,6 @@ function renderRunnersView(){
       runnerPrivilegedSandboxHTML(r,!shared)
     ].filter(Boolean).join('');
     const toolButtons=[
-      runnerFeishuCheckHTML(r),
       shared?'':`<button class="button ghost small" type="button" data-runner-workspace-root="${escapeHTML(r.id)}" aria-haspopup="dialog" ${r.status==='online'?'':'disabled'}>${huiIcon('folder')}<span>${lfT('工作区目录','Workspace root')}</span></button>`,
       shared?'':`<button class="button ghost small" type="button" data-runner-share="${escapeHTML(r.id)}" aria-haspopup="dialog">${huiIcon('users')}<span>${lfT('共享项目','Shared projects')}${r.sharedProjectIds?.length?lfT(`（${r.sharedProjectIds.length}）`,` (${r.sharedProjectIds.length})`):''}</span></button>`,
       shared||r.status==='online'?'':`<button class="button danger-outline small" type="button" data-remove-runner="${escapeHTML(r.id)}" title="机器已不再使用时移除绑定">${huiIcon('trash')}<span>移除</span></button>`
@@ -598,9 +543,6 @@ function renderRunnersView(){
     </article>`;
   }).join('');
   list.innerHTML=runnerCards||`<div class="runner-empty"><b>${lfT('还没有机器','No runners yet')}</b><span>${lfT('执行上方命令后自动出现','Runners appear here after you run the command above')}</span></div>`;
-  for (const host of [platformHost,list]) host?.querySelectorAll('[data-runner-feishu-check]').forEach(button => {
-    button.onclick = () => checkRunnerFeishu(button);
-  });
   const platformDefault=platformHost?.querySelector('[data-runner-platform-default]');
   if(platformDefault){
     platformDefault.onclick=()=>setDefaultRunner('',projectId,projectMode==='platform'?'':'platform');
@@ -647,7 +589,7 @@ function renderRunnersView(){
   });
   list.querySelectorAll('[data-runner-auth-help]').forEach(btn=>btn.onclick=()=>afAlert({
     title:lfT('模型认证方式','Model authentication'),
-    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}\n\n${lfT('飞书私有阅读','Private Feishu reader')}\n${lfT('工作台和知识库由服务端使用你在「个人配置」绑定的飞书应用读取。切换机器或沙箱不影响应用身份。私有分析会在所选隔离环境中运行受管 lark-cli。检查失败时停止，不使用本机登录。','The workbench and knowledge base read through the server using the Feishu app in your personal settings. Switching runners or sandboxes keeps this identity. Private analysis runs the managed lark-cli in the selected sandbox. If isolation fails, it stops without using a host login.')}`
+    message:`${runnerAuthLabel.local}\n${runnerAuthDescription.local}\n\n${runnerAuthLabel.personal}\n${runnerAuthDescription.personal}\n\n${lfT('飞书文档','Feishu documents')}\n${lfT('LoopForge 平台使用你在「个人配置」绑定的飞书应用读取和分析文档。更换执行机器或沙箱不会改变飞书身份，无需在机器上另行配置。','LoopForge reads and analyzes documents on the platform using the Feishu app bound in your personal settings. Your Feishu identity stays the same across runners and sandboxes. No setup is needed on the runner.')}`
   }));
   list.querySelectorAll('[data-runner-key-help]').forEach(btn=>btn.onclick=()=>{
     const provider=btn.dataset.runnerKeyHelp;

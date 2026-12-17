@@ -6,7 +6,7 @@
 
 ## 1. 架构概览
 
-LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构，支持 5 类内置连接器。另有[飞书私有阅读](feishu-private-app.md)，通过独立的用户绑定和只读接口访问。
+LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构，支持 5 类内置连接器。另有[飞书私有阅读](feishu-private-app.md)，由平台按登录用户的独占应用单独处理。预览、[私有分析和定时任务](feishu-private-analysis.md)均无需执行环境。
 - **三种原生只读 REST 连接器**（`domain.IsNativeRESTConnectorType`，统一暴露 4 个只读工具：`list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document`）：
   - `obsidian`：对接 Obsidian Local REST API
   - `notion`：对接 Notion API（`2026-03-11`，Block 转 Markdown）
@@ -21,6 +21,7 @@ LoopForge 采用**用户级知识库连接器（Knowledge Connector）**架构�
 | 层级 | 源码路径 | 核心职责 |
 |---|---|---|
 | **Domain** | `internal/domain/knowledge.go`、`internal/domain/knowledge_ref.go` | 定义连接器类型枚举（`obsidian`/`notion`/`siyuan`/`feishu`/`weknora`/`mcp`）、`KnowledgeConnector`、`KnowledgeRef`（`connectorId` / `mode` / `sources`）、5 态 `KnowledgeRead` 与引用标记 `[[knowledge:<id>]]` 解析。 |
+| **飞书私有访问** | `internal/feishu/`、`internal/httpapi/feishu*.go` | 后端只读访问飞书，校验项目权限并调用选定的个人模型。仅手选代码时调用现有工作区文件接口。旧 `feishu` 连接器类型仅用于兼容存量记录。 |
 | **Knowledge 底座** | `internal/knowledge/service.go`、`service_oauth.go`、`crypto.go` | 用户级连接器 CRUD、连通性探测（`CheckConnector`）、AES-GCM 凭据加密、OAuth 2.0（PKCE / DCR / State 校验 / 自动刷新）与用量统计。 |
 | **原生与 MCP 连接器** | `internal/knowledge/connector_{common,obsidian,notion,siyuan,weknora,mcp}.go` | 统一 SSRF 防护拨号器、4 工具标准契约适配、MCP Streamable HTTP 客户端池（按 `OwnerUserID + ConnectorID` 隔离）、写工具识别与限流重试。 |
 | **执行器与证据回填** | `internal/knowledge/executor.go`、`tool_adapter.go`、`evidence.go` | `ExecuteReferenceToolWithHistory`、`BuildCatalogXML`（`<bound_knowledge_bases>` L0 目录）、四级证据回填链 `enrichReadEvidences`。 |

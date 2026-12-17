@@ -26,10 +26,6 @@ func newFeishuAudit(owner int64, action string) domain.FeishuAuditEvent {
 func auditAnalysis(event *domain.FeishuAuditEvent, in feishuAnalysis) {
 	event.ProjectHash = feishuAuditHash(in.ProjectID)
 	event.ResourceHash = feishuAuditHash(in.URL)
-	event.RunnerHash = feishuAuditHash(in.RunnerID)
-	if domain.ValidFeishuMode(in.Sandbox) {
-		event.Sandbox = in.Sandbox
-	}
 	event.Version = max(0, in.Version)
 }
 

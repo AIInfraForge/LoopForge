@@ -27,8 +27,7 @@ import (
 // this API, never the model's local invoker, CLI environment or runner token.
 type feishuHandlers struct {
 	*deps
-	controls     *runnerControlHub
-	launch       func(context.Context, int64, string, string, []byte) ([]byte, error)
+	runs         *runsHandlers // Only accessed for explicitly selected workspace files.
 	model        func(context.Context, domain.User, string, feishuModelInput) (string, []string, error)
 	client       feishuClient
 	slots        chan struct{}
@@ -43,9 +42,7 @@ type feishuClient interface {
 }
 
 func newFeishuHandlers(d *deps) *feishuHandlers {
-	h := &feishuHandlers{deps: d, client: feishu.NewClient(), slots: make(chan struct{}, 12), verification: newPasswordLimiter(), model: runFeishuModel}
-	h.launch = h.runFeishuCLI
-	return h
+	return &feishuHandlers{deps: d, client: feishu.NewClient(), slots: make(chan struct{}, 12), verification: newPasswordLimiter(), model: runFeishuModel}
 }
 
 func (h *feishuHandlers) register(r gin.IRouter) {
@@ -54,7 +51,6 @@ func (h *feishuHandlers) register(r gin.IRouter) {
 	g.GET("", h.status)
 	g.POST("/test", h.test)
 	g.POST("/analyze", h.analyze)
-	h.registerRunnerChecks(g)
 	h.registerLoops(g)
 	g.PUT("", h.commit(false))
 	g.POST("/rotate", h.commit(true))

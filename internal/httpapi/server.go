@@ -585,7 +585,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	// --- asset evolution（进化中心）---
 	registerEvolutionRoutes(g, api.evolution)
 
-	api.feishu.controls = runnerControls
+	api.feishu.runs = api.runs
 	api.feishu.register(g)
 
 	// --- knowledge connectors (per-user read-only sources) ---

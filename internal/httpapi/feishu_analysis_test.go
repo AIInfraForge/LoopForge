@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/feishucli"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
@@ -28,6 +26,7 @@ const analysisModel = "codex:gpt-5.4"
 func TestFeishuAnalyzeSelectedWorkspaceCode(t *testing.T) {
 	f, in := analysisFixture(t)
 	f.handler.engine = engine.New(f.db, runtime.NewManager(t.TempDir()))
+	f.handler.runs = &runsHandlers{deps: f.handler.deps}
 	run := domain.Run{ID: "fs-code", Kind: domain.RunKindWorkspace, Status: "running",
 		ExecutionContext: domain.TelemetryContext{ProjectID: "school"}}
 	if err := f.db.PutRun(run); err != nil {
@@ -80,28 +79,13 @@ func analysisFixture(t *testing.T) (*fsTest, gin.H) {
 			t.Fatal(err)
 		}
 	}
-	f.handler.launch = func(ctx context.Context, owner int64, runner, mode string, b []byte) ([]byte, error) {
-		if owner != 42 || runner != "" || mode != "native" || !feishucli.ValidGrant(b) {
-			t.Fatal("wrong runner or grant")
-		}
-		for _, secret := range []string{fsURL, "school", "private-secret", "personal-model-fixture", "summarize"} {
-			if bytes.Contains(b, []byte(secret)) {
-				t.Fatal("disclosed private information in runner request")
-			}
-		}
-		var out bytes.Buffer
-		if err := feishucli.Execute([]string{"docs", "+fetch", "--as", "bot"}, bytes.NewReader(b), &out); err != nil {
-			return nil, err
-		}
-		return out.Bytes(), nil
-	}
 	f.handler.model = func(ctx context.Context, u domain.User, model string, args feishuModelInput) (string, []string, error) {
 		if u.ID != 42 || model != analysisModel || args.Text != "PRIVATE CONTENT" || args.Question != "summarize" || len(args.Code) != 0 {
 			t.Fatal("incorrect private model context")
 		}
 		return "analysis output", nil, nil
 	}
-	return f, gin.H{"url": fsURL, "projectId": "school", "question": "summarize", "model": analysisModel, "sandbox": "native", "version": 1}
+	return f, gin.H{"url": fsURL, "projectId": "school", "question": "summarize", "model": analysisModel, "version": 1}
 }
 
 func TestFeishuAnalyzeProjectsAndScopes(t *testing.T) {
@@ -109,7 +93,7 @@ func TestFeishuAnalyzeProjectsAndScopes(t *testing.T) {
 	for _, project := range []string{"books", "school"} {
 		in["projectId"] = project
 		out := f.json(42, "POST", "/analyze", in, 200)
-		if out["ownerUserId"] != float64(42) || out["answer"] != "analysis output" || out["resourceDigest"] != nil || out["appId"] != "cli_alpha" || out["partial"] != true || out["driver"] != "native" || out["requestId"] == "" {
+		if out["ownerUserId"] != float64(42) || out["answer"] != "analysis output" || out["resourceDigest"] != nil || out["appId"] != "cli_alpha" || out["partial"] != true || out["driver"] != nil || out["requestId"] == "" {
 			t.Fatal("wrong delivery")
 		}
 	}
@@ -130,7 +114,7 @@ func TestFeishuAnalyzeProjectsAndScopes(t *testing.T) {
 			want = 409
 		}
 		if change["sandbox"] != nil || change["runnerId"] != nil {
-			want = 503
+			want = 400
 		}
 		f.call(42, "POST", "/analyze", item, want)
 	}
@@ -141,25 +125,53 @@ func TestFeishuAnalyzeProjectsAndScopes(t *testing.T) {
 	}
 }
 
-func TestFeishuAnalyzeNoFallback(t *testing.T) {
+func TestFeishuAnalysisIgnoresHostIdentityAndOnlyUsesOwnersApp(t *testing.T) {
 	f, in := analysisFixture(t)
-	original := f.handler.launch
-	var old []byte
-	f.handler.launch = func(ctx context.Context, id int64, r, m string, b []byte) ([]byte, error) {
-		if old == nil {
-			old, _ = original(ctx, id, r, m, b)
+	t.Setenv("LARKSUITE_CLI_APP_SECRET", "unused-host-app")
+	t.Setenv("LARKSUITE_CLI_TENANT_ACCESS_TOKEN", "unused-host-login")
+	f.bind(43, "cli_beta")
+	if _, err := f.db.UpdateUserCredentials(43, repo.UserCredentialUpdate{CodexAPIKey: "other-user-model-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.PutProject(domain.Project{ID: "public", Name: "Public"}); err != nil {
+		t.Fatal(err)
+	}
+	in["projectId"] = "public"
+	f.json(42, "POST", "/analyze", in, 200)
+	in["ownerUserId"] = 43
+	// The document fixture only grants access to user 42's app. User 43
+	// cannot use a previously successful read, or a host login, as fallback.
+	before := f.client.readCount
+	f.call(43, "POST", "/analyze", in, 403)
+	if f.client.readCount != before+1 {
+		t.Fatal("expected one read as the second app")
+	}
+	f.call(42, "POST", "/analyze", in, 403)
+	if f.client.readCount != before+1 {
+		t.Fatal("stale tab reached Feishu")
+	}
+	in["ownerUserId"] = 42
+	t.Setenv("PATH", t.TempDir())
+	f.json(42, "POST", "/analyze", in, 200)
+}
+
+// A browser never supplies a job lease or selects the server identity.
+func TestFeishuAnalyzeRequiresLiveOrigin(t *testing.T) {
+	f, input := analysisFixture(t)
+	raw, _ := json.Marshal(input)
+	var in feishuAnalysis
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"", "runner", "browser", "loop"} {
+		in.IncludeMedia = true
+		ctx := withFeishuOrigin(t.Context(), source, "session")
+		if _, err := f.handler.analyzePrivate(ctx, 42, in, func() bool { return source != "browser" }); err == nil {
+			t.Fatalf("accepted an invalid %q authorization", source)
 		}
-		return old, nil
 	}
-	f.call(42, "POST", "/analyze", in, 200)
-	hits := f.client.authCount
-	f.call(42, "POST", "/analyze", in, 503)
-	f.handler.launch = func(context.Context, int64, string, string, []byte) ([]byte, error) {
-		return nil, errors.New("upstream leaks")
-	}
-	f.call(42, "POST", "/analyze", in, 503)
-	if hits != f.client.authCount {
-		t.Fatal("isolation failure reached provider")
+	if f.client.readCount != 0 {
+		t.Fatal("read without an active browser or valid job")
 	}
 }
 
@@ -218,54 +230,49 @@ func TestFeishuAnalyzeSourcePaths(t *testing.T) {
 	}
 }
 
-// With LOOPFORGE_TEST_ANALYSIS_BOX=native,docker this drives actual isolated
-// processes and the guarded HTTP model transport, with synthetic data only.
-func TestFeishuAnalyzeRealSandbox(t *testing.T) {
-	modes := os.Getenv("LOOPFORGE_TEST_ANALYSIS_BOX")
-	if modes == "" {
-		t.Skip("requires a managed CLI or an immutable local Docker image")
+// Even with no engine, Runner, Docker, executable search path or host
+// account, both interactive analysis and recurring jobs use the platform.
+func TestFeishuPlatformAnalysisAndSchedule(t *testing.T) {
+	f, in := analysisFixture(t)
+	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer personal-model-fixture" ||
+			!bytes.Contains(raw, []byte("PRIVATE CONTENT")) || !bytes.Contains(raw, []byte("summarize")) || bytes.Contains(raw, []byte("private-TAT")) || bytes.Contains(raw, []byte(fsURL)) || bytes.Contains(raw, []byte("private-secret")) {
+			t.Error("wrong model request")
+		}
+		calls.Add(1)
+		io.WriteString(w, `{"output":[{"type":"message","content":[{"type":"output_text","text":"private result"}]}]}`)
+	}))
+	defer model.Close()
+	base := model.URL + "/v1"
+	if _, e := f.db.UpdateUserCredentials(42, repo.UserCredentialUpdate{CodexBaseURL: &base}); e != nil {
+		t.Fatal(e)
 	}
-	for _, mode := range strings.Split(modes, ",") {
-		t.Run(mode, func(t *testing.T) {
-			f, in := analysisFixture(t)
-			t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
-			var calls atomic.Int32
-			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				raw, _ := io.ReadAll(r.Body)
-				if r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer personal-model-fixture" ||
-					!bytes.Contains(raw, []byte("PRIVATE CONTENT")) || !bytes.Contains(raw, []byte("summarize")) || bytes.Contains(raw, []byte("private-TAT")) || bytes.Contains(raw, []byte(fsURL)) || bytes.Contains(raw, []byte("private-secret")) {
-					t.Error("wrong model request")
-				}
-				calls.Add(1)
-				io.WriteString(w, `{"output":[{"type":"message","content":[{"type":"output_text","text":"private result"}]}]}`)
-			}))
-			defer model.Close()
-			base := model.URL + "/v1"
-			if _, e := f.db.UpdateUserCredentials(42, repo.UserCredentialUpdate{CodexBaseURL: &base}); e != nil {
-				t.Fatal(e)
-			}
-			f.handler.launch = f.handler.runFeishuCLI
-			f.handler.model = runFeishuModel
-			in["sandbox"] = mode
-			out := f.json(42, "POST", "/analyze", in, 200)
-			if out["answer"] != "private result" || calls.Load() != 1 {
-				t.Fatal("wrong model response")
-			}
-			in["intervalMinutes"] = 60
-			in["expiresAt"] = time.Now().UTC().Add(3 * time.Hour)
-			created := f.json(42, "POST", "/loops", in, 200)
-			task, ok, e := f.db.ClaimFeishuLoop()
-			if !ok || e != nil || created["id"] != task.ID {
-				t.Fatal("failed to claim private schedule", e)
-			}
-			f.handler.executeLoop(t.Context(), task, f.handler)
-			resp := f.call(42, "POST", "/loops/"+task.ID+"/result", gin.H{}, 200)
-			var m map[string]any
-			if json.Unmarshal(resp.Body.Bytes(), &m) != nil || !strings.Contains(resp.Body.String(), "private result") || calls.Load() != 2 {
-				t.Fatal("no private schedule result")
-			}
-			f.client.child = "revoked"
-			f.call(42, "POST", "/loops/"+task.ID+"/result", gin.H{}, 403)
-		})
+	t.Setenv("PATH", t.TempDir())
+	if f.handler.engine != nil || f.handler.runs != nil {
+		t.Fatal("expected platform-only test")
 	}
+	f.handler.model = runFeishuModel
+
+	out := f.json(42, "POST", "/analyze", in, 200)
+	if out["answer"] != "private result" || calls.Load() != 1 {
+		t.Fatal("wrong model response")
+	}
+	in["intervalMinutes"] = 60
+	in["expiresAt"] = time.Now().UTC().Add(3 * time.Hour)
+	created := f.json(42, "POST", "/loops", in, 200)
+	task, ok, e := f.db.ClaimFeishuLoop()
+	if !ok || e != nil || created["id"] != task.ID {
+		t.Fatal("failed to claim private schedule", e)
+	}
+	f.handler.executeLoop(t.Context(), task, f.handler)
+	resp := f.call(42, "POST", "/loops/"+task.ID+"/result", gin.H{}, 200)
+	var m map[string]any
+	if json.Unmarshal(resp.Body.Bytes(), &m) != nil || !strings.Contains(resp.Body.String(), "private result") || calls.Load() != 2 {
+		t.Fatal("no private schedule result")
+	}
+	f.client.child = "revoked"
+	f.call(42, "POST", "/loops/"+task.ID+"/result", gin.H{}, 403)
 }

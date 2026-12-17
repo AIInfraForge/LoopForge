@@ -61,6 +61,20 @@ test('Feishu audit loads up to 50 personal events on expansion, excludes raw dat
   assert.match($('.fs-audit-events').textContent,/暂无操作/);
 });
 
+test('platform events omit empty environment fields while past isolation checks stay readable', async t => {
+  const {router,click,document} = await open(t);
+  router.get(path,{ownerUserId:7,events:[
+    {...record, sandbox:'',runnerHash:''},
+    {...record, action:'runner-check',source:'browser',stage:'isolation',sandbox:'docker'},
+  ]});
+  await click(heading);
+  const [current,legacy] = document.querySelectorAll('.fs-audit-event');
+  assert.match(current.textContent,/私有分析.*模型分析/s);
+  assert.doesNotMatch(current.textContent,/执行环境|隔离方式|机器哈希|Docker|系统轻量隔离/);
+  assert.match(legacy.textContent,/检查执行环境.*环境隔离.*Docker.*机器哈希/s);
+  assert.ok(legacy.textContent.includes(record.runnerHash));
+});
+
 test('Feishu audit retries privately and rejects late results after closing, switching views or changing accounts', async t => {
   const {router,$,click,evaluate,calls,window} = await open(t);
   let resolve;

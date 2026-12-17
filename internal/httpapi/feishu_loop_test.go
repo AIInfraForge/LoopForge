@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"agentflow/internal/credcrypt"
 	"agentflow/internal/domain"
 	"github.com/gin-gonic/gin"
 )
@@ -14,16 +16,11 @@ import (
 type loopRuntimeStub struct {
 	scope                 string
 	deny                  bool
-	isolationUnavailable  bool
 	duringRun, duringRead func()
 }
 
-func (r *loopRuntimeStub) checkFeishuIsolation(_ context.Context, owner int64, runner, sandbox string) domain.RunnerFeishuCheck {
-	return domain.RunnerFeishuCheck{Ready: !r.isolationUnavailable && owner == 42 && runner == "" && sandbox == "docker"}
-}
-
 func (r *loopRuntimeStub) analysisScope(owner int64, in feishuAnalysis) (string, error) {
-	if owner != 42 || in.ProjectID != "private-project" || in.URL != fsURL || in.Model != "codex:test" || in.Sandbox != "docker" || in.Question != "private question" || in.Version != 1 || in.IncludeMedia || len(in.Paths) > 0 || in.WorkspaceRunID != "" {
+	if owner != 42 || in.ProjectID != "private-project" || in.URL != fsURL || in.Model != "codex:test" || in.Question != "private question" || in.Version != 1 || in.IncludeMedia || len(in.Paths) > 0 || in.WorkspaceRunID != "" {
 		return "", errors.New("wrong scope")
 	}
 	return r.scope, nil
@@ -61,17 +58,29 @@ func loopFixture(t *testing.T) (*fsTest, *feishuHandlers, *loopRuntimeStub, gin.
 	runtime := &loopRuntimeStub{scope: "configured"}
 	f.r = gin.New()
 	h.registerLoopRoutes(f.r.Group("/api/me/feishu-app"), runtime)
-	in := gin.H{"projectId": "private-project", "url": fsURL, "question": "private question", "model": "codex:test", "version": 1, "sandbox": "docker", "intervalMinutes": 60, "expiresAt": time.Now().UTC().Add(2 * time.Hour)}
+	in := gin.H{"projectId": "private-project", "url": fsURL, "question": "private question", "model": "codex:test", "version": 1, "intervalMinutes": 60, "expiresAt": time.Now().UTC().Add(2 * time.Hour)}
 	return f, h, runtime, in
 }
 
-func TestFeishuLoopRequiresIsolationBeforeReading(t *testing.T) {
+func TestFeishuLoopRejectsObsoleteCreationFields(t *testing.T) {
 	f, _, runtime, in := loopFixture(t)
-	runtime.isolationUnavailable = true
-	runtime.duringRead = func() { t.Fatal("read before verifying isolation") }
-	f.call(42, "POST", "/loops", in, 503)
+	runtime.duringRead = func() { t.Fatal("unexpected resource access") }
+	for key, value := range (gin.H{"runnerId": "", "sandbox": "docker"}) {
+		in[key] = value
+		f.call(42, "POST", "/loops", in, 400)
+		delete(in, key)
+	}
 	if _, ok, err := f.db.ClaimFeishuLoop(); err != nil || ok {
-		t.Fatal("unavailable isolation must not create a schedule")
+		t.Fatal("obsolete requests must not create a schedule")
+	}
+}
+
+func TestFeishuLoopRequiresAccessBeforeCreation(t *testing.T) {
+	f, _, runtime, in := loopFixture(t)
+	runtime.deny = true
+	f.call(42, "POST", "/loops", in, 403)
+	if _, ok, err := f.db.ClaimFeishuLoop(); err != nil || ok {
+		t.Fatal("unreadable resource must not create a schedule")
 	}
 }
 
@@ -104,12 +113,12 @@ func TestFeishuLoopPrivateLifecycle(t *testing.T) {
 		t.Fatalf("result not encrypted: %v", err)
 	}
 	list := f.call(42, "GET", "/loops", nil, 200).Body.String()
-	if !strings.Contains(list, "Private project") || !strings.Contains(list, "private question") || strings.Contains(list, "private reply") {
+	if strings.Contains(list, "runnerId") || strings.Contains(list, "sandbox") || !strings.Contains(list, "Private project") || !strings.Contains(list, "private question") || strings.Contains(list, "private reply") {
 		t.Fatal("invalid list")
 	}
 	f.call(43, "POST", path+"/result", gin.H{}, 403)
 	out := f.call(42, "POST", path+"/result", gin.H{}, 200).Body.String()
-	if !strings.Contains(out, "private reply") || strings.Contains(out, "source-hash") || strings.Contains(out, "internal-request") {
+	if strings.Contains(out, "runnerId") || strings.Contains(out, "sandbox") || !strings.Contains(out, "private reply") || strings.Contains(out, "source-hash") || strings.Contains(out, "internal-request") {
 		t.Fatal("unexpected public answer")
 	}
 	runtime.deny = true
@@ -134,4 +143,88 @@ func TestFeishuLoopScopeChangeFencesWorker(t *testing.T) {
 	if !strings.Contains(list, "revoked") || strings.Contains(list, "Private project") || strings.Contains(list, "private question") {
 		t.Fatal("revoked task disclosed project or private data")
 	}
+}
+
+// Match the original encrypted JSON shape, including its execution target and
+// no grant version. The mock deliberately reports an unchanged scope.
+func legacyLoopFixture(t *testing.T, f *fsTest) domain.FeishuLoop {
+	t.Helper()
+	keys, err := credcrypt.FromEnv()
+	if err != nil || keys == nil {
+		t.Fatal(err)
+	}
+	v := domain.FeishuLoop{ID: rand.Text(), OwnerUserID: 42, AppVersion: 1, IntervalMinutes: 60, ExpiresAtUS: time.Now().Add(2 * time.Hour).UnixMicro()}
+	old := gin.H{"Scope": "configured", "Input": gin.H{"url": fsURL, "question": "private question", "projectId": "private-project", "model": "codex:test", "version": 1, "sandbox": "docker", "runnerId": "previous-target"}}
+	v.SealedInput, err = sealLoopData(keys, old, loopGrantAAD(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateFeishuLoop(v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestFeishuLoopLegacyGrantRequiresNewConsent(t *testing.T) {
+	f, h, runtime, input := loopFixture(t)
+	old := legacyLoopFixture(t, f)
+	runtime.duringRun = func() { t.Fatal("executed a pre-platform grant") }
+	runtime.duringRead = func() { t.Fatal("read using a pre-platform grant") }
+	assertRevoked := func() {
+		t.Helper()
+		list := f.call(42, "GET", "/loops", nil, 200).Body.String()
+		if !strings.Contains(list, "revoked") || strings.Contains(list, "unavailable") || strings.Contains(list, "previous-target") || strings.Contains(list, "private question") || strings.Contains(list, "Private project") {
+			t.Fatal("legacy grant was not recognized and redacted")
+		}
+	}
+	assertRevoked()
+	task, ok, err := f.db.ClaimFeishuLoop()
+	if err != nil || !ok || task.ID != old.ID {
+		t.Fatal("claim old schedule", err)
+	}
+	h.executeLoop(context.Background(), task, runtime)
+	tasks, err := f.db.FeishuLoops(42)
+	if err != nil || len(tasks) != 1 || tasks[0].State != domain.FeishuLoopRevoked || tasks[0].Enabled() || tasks[0].SealedInput != "" {
+		t.Fatal("old grant persisted or retried", err)
+	}
+	assertRevoked()
+	f.call(42, "POST", "/loops/"+old.ID+"/delete", gin.H{}, 200)
+	runtime.duringRead = nil
+	runtime.duringRun = nil
+	id := f.json(42, "POST", "/loops", input, 200)["id"].(string)
+	next, ok, err := f.db.ClaimFeishuLoop()
+	if err != nil || !ok || next.ID != id || next.ID == old.ID {
+		t.Fatal("missing newly authorized schedule", err)
+	}
+	h.executeLoop(context.Background(), next, runtime)
+	f.call(42, "POST", "/loops/"+id+"/result", gin.H{}, 200)
+}
+
+func TestFeishuLoopLegacyGrantCanBeStoppedAndOldAnswerIsNeverReleased(t *testing.T) {
+	f, _, runtime, _ := loopFixture(t)
+	first := legacyLoopFixture(t, f)
+	f.call(42, "POST", "/loops/"+first.ID+"/stop", gin.H{}, 200)
+	f.call(42, "POST", "/loops/"+first.ID+"/delete", gin.H{}, 200)
+	old := legacyLoopFixture(t, f)
+	task, ok, err := f.db.ClaimFeishuLoop()
+	if err != nil || !ok || task.ID != old.ID {
+		t.Fatal("claim old schedule", err)
+	}
+	keys, err := credcrypt.FromEnv()
+	if err != nil || keys == nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealLoopData(keys, feishuAnswer{Answer: "old answer", Model: "codex:test", ResourceDigest: "source-hash"}, loopResultAAD(task))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.db.FinishFeishuLoop(task, sealed); !ok || err != nil {
+		t.Fatal("old result", err)
+	}
+	runtime.duringRead = func() { t.Fatal("legacy answer triggered a provider read") }
+	out := f.call(42, "POST", "/loops/"+old.ID+"/result", gin.H{}, 403).Body.String()
+	if !strings.Contains(out, "feishu_loop_denied") || strings.Contains(out, "old answer") {
+		t.Fatal("legacy answer was not blocked")
+	}
+	f.call(42, "POST", "/loops/"+old.ID+"/delete", gin.H{}, 200)
 }

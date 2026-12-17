@@ -17,10 +17,6 @@ function sameOwner(binding, user) {
   return !!user?.id && !user.isGuest && binding?.ownerUserId === user.id;
 }
 
-function environmentLabel({ machineLabel, sandbox }) {
-  return machineLabel + " · " + (sandbox === "native" ? t("系统轻量隔离", "Native sandbox") : "Docker");
-}
-
 function stale(err) {
   return err.status === 401 || err.status === 409 || err.code === "feishu_account_changed";
 }
@@ -138,6 +134,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
   const [modelChoice, setModelChoice] = useState(null);
   const [includeMedia, setIncludeMedia] = useState(false);
   const [files, setFiles] = useState(null);
+  const [submittedWorkspace, setSubmittedWorkspace] = useState("");
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const input = useRef(null);
@@ -150,19 +147,21 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
   const model = modelChoice ?? context.current;
   const modelValid = !!model && context.options.some((entry) => entry.value === model);
   const { paths, error: pathError } = feishuPaths(files || "");
-  const canAnalyze = enabled && url && !pending && !context.unavailable && modelValid && question && !pathError;
+  const canAnalyze = enabled && url && !pending && !context.unavailable && modelValid && question &&
+    !pathError && (!paths.length || context.workspaceRunId);
   const answered = result?.answer !== undefined;
-  const target = JSON.stringify([context.projectId, context.runnerId, context.sandbox,
-    context.workspaceRunId, context.current, context.unavailable, !!modelChoice && !modelValid]);
-  const lastTarget = useRef(target);
   useLayoutEffect(() => {
-    if (lastTarget.current === target) return;
-    lastTarget.current = target;
-    if (answered || pending === "analyze") return onClose();
+    // Never carry selected files into a replacement workspace.
     setFiles(null);
-    setIncludeMedia(false);
-    setModelChoice(null);
-  }, [target, answered, pending, onClose]);
+  }, [context.workspaceRunId]);
+  useLayoutEffect(() => {
+    const switchedFiles = submittedWorkspace && submittedWorkspace !== context.workspaceRunId;
+    if ((answered || pending === "analyze") && (context.unavailable || !modelValid || switchedFiles)) {
+      onClose();
+    } else if (!modelValid && modelChoice) {
+      setModelChoice(null);
+    }
+  }, [context.unavailable, context.workspaceRunId, submittedWorkspace, modelValid, modelChoice, answered, pending, onClose]);
 
   useLayoutEffect(() => {
     if (result) output.current?.focus({ preventScroll: true });
@@ -229,8 +228,11 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     setPending(mode);
     setError("");
-    // Media and file consent applies to this analysis only, even on failure.
+    // Pin this personal model independently of the chat composer. Media and
+    // file consent applies to this analysis only, even on failure.
     if (analyze) {
+      setModelChoice(model);
+      setSubmittedWorkspace(paths.length ? context.workspaceRunId : "");
       setFiles(null);
       setIncludeMedia(false);
     }
@@ -240,15 +242,15 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
       if (signal.aborted || !binding?.configured || !binding.enabled) return;
       const body = { url, ownerUserId: binding.ownerUserId, version: binding.version };
       if (analyze) {
-        const { projectId, runnerId, workspaceRunId, sandbox } = context;
-        Object.assign(body, { question, projectId, runnerId, workspaceRunId: paths.length ? workspaceRunId : "", sandbox, model, includeMedia, paths });
+        Object.assign(body, { question, projectId: context.projectId, model, includeMedia });
+        if (paths.length) Object.assign(body, { workspaceRunId: context.workspaceRunId, paths });
       }
       const value = await api(endpoint + "/" + mode, {
         ...privateRequest, signal, method: "POST", body: JSON.stringify(body),
       });
       if (signal.aborted) return;
       if (!sameOwner(value, user) || value.appId !== binding.appId || value.version !== binding.version) return onClose();
-      if (analyze && (value.model !== model || value.driver !== context.sandbox ||
+      if (analyze && (value.model !== model ||
         typeof value.answer !== "string" || !value.answer.trim() || !value.requestId)) {
         setError(t("无法核对分析结果，请重试。", "Could not verify this response. Try again."));
         return;
@@ -277,7 +279,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
             : !app.configured ? t("你还没有绑定飞书应用", "No Feishu app connected")
             : !enabled ? t("飞书应用已停用", "Feishu app disabled")
             : <>{t("应用身份", "App identity")} · <span data-i18n-skip="">{app.appId}</span> · {t("只读", "Read-only")}</>}</strong>
-          <small>{t("仅自己可见，不写入会话或草稿。", "Private to you. Not saved in chat or drafts.")}</small>
+          <small>{t("由平台读取飞书，预览不调用模型。结果仅自己可见，不写入会话或草稿。", "The platform reads Feishu. Preview uses no model. Results are private and stay out of chat and drafts.")}</small>
         </div>
         {app && (enabled ?
           <button className="feishu-action" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -304,7 +306,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
                 {result.partial ? t("部分内容未读取", "Partially read") : answered ? t("分析完成", "Analysis complete") : t("读取完成", "Read complete")}
               </small>
             </header>
-            {answered && <small data-i18n-skip="">{result.model} · {environmentLabel(context)}</small>}
+            {answered && <small data-i18n-skip="">{result.model} · {projectName}</small>}
             {result.warnings?.map((warning, i) => <small key={i} className="feishu-warning" data-i18n-skip="">{warning}</small>)}
             <DocumentText text={answered ? result.answer : result.text || ""} />
             {!!result.items?.length && <ul>{result.items.map((item, index) => (
@@ -345,7 +347,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
                     <HarnessSelect ariaLabel={t("本次个人模型", "Personal model")} options={context.options}
                       value={model} placeholder={t("选择个人模型", "Choose a personal model")}
                       onChange={(e) => setModelChoice(e.target.value)} />
-                    <small data-i18n-skip="">{projectName} · {environmentLabel(context)}</small>
+                    <small data-i18n-skip="">{projectName}</small>
                   </div>
                   <div className="feishu-options">
                     <button type="button" className="feishu-action" aria-pressed={includeMedia}
@@ -360,6 +362,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
                     </button>}
                   </div>
                   {files !== null && <>
+                    <small>{t("只从当前项目工作区读取下列文件。留空即可单独分析飞书文档。", "Only the listed files are read from this project workspace. Leave blank to analyze the document alone.")}</small>
                     <textarea className="feishu-paths" rows={2} value={files} onChange={(e) => setFiles(e.target.value)}
                       autoComplete="off" spellCheck={false} aria-label={t("项目文件路径", "Project file paths")}
                       placeholder={t("工作区相对路径，每行一个，最多 5 个文件", "Up to 5 workspace-relative file paths, one per line")} />
@@ -375,7 +378,7 @@ export default function FeishuReader({ initialText, caret, user, projectName, co
             <small role="status">{!url ? t("请仅提供一个飞书云文档、知识库或电子表格的 HTTPS 链接。", "Enter one Feishu HTTPS link to a Docx, Wiki or Sheet.")
               : pending === "analyze" ? t("正在私有分析…", "Analyzing privately…")
               : pending === "read" ? t("正在读取原文…", "Reading…")
-              : enabled ? context.unavailable ? t("预览不调用模型。", "Preview skips the model.")
+              : enabled ? context.unavailable ? null
                 : question ? t("Ctrl / ⌘ + Enter 分析", "Ctrl / ⌘ + Enter to analyze") : t("在链接旁输入问题", "Add a question next to the link")
               : app ? t("请在个人配置中绑定并启用应用。", "Connect and enable your app in personal settings.")
               : !error && t("正在检查应用…", "Checking your app…")}</small>

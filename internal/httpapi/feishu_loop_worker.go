@@ -98,7 +98,7 @@ func (h *feishuHandlers) executeLoop(parent context.Context, v domain.FeishuLoop
 	if !live() {
 		return
 	}
-	// Also cancel in-flight work while a slow model/runner is blocked and
+	// Also cancel in-flight work while a provider call is blocked and
 	// cannot make its next cooperative liveness check.
 	done := make(chan struct{})
 	go func() {

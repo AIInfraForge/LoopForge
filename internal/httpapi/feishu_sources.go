@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
 	"path"
 	"strings"
 	"unicode"
@@ -14,6 +15,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/feishu"
+	"agentflow/internal/runtime"
 )
 
 var errFSCode = errors.New("无法安全读取所选代码。请确认文件在当前项目和执行机器的工作区内，最多 5 个文本文件，共 128 KiB。")
@@ -34,14 +36,23 @@ func feishuCodePath(name string) bool {
 	return false
 }
 
-// The reading task never mounts a working tree. Only explicit source files
-// selected by the speaker can enter the single, tool-free inference request.
-func (h *feishuHandlers) analysisWorkspace(owner int64, in feishuAnalysis) (domain.Run, error) {
-	var empty domain.Run
+// A workspace is optional. When code is requested, bind only to the
+// server's stored checkout and generation. Never accept a machine, a host
+// path or a credential from the analysis request.
+type analysisWorkspaceRef struct {
+	RunID, Status, Layout string
+	RunnerID              string
+	RunnerOwner           int64
+	Generation            int
+	LocalRoot             string
+}
+
+func (h *feishuHandlers) analysisWorkspace(owner int64, in feishuAnalysis) (analysisWorkspaceRef, error) {
+	var empty analysisWorkspaceRef
 	if len(in.Paths) == 0 && in.WorkspaceRunID == "" {
 		return empty, nil
 	}
-	if h.engine == nil || len(in.Paths) == 0 || len(in.Paths) > 5 || in.WorkspaceRunID == "" || len(in.WorkspaceRunID) > 256 || owner <= 0 {
+	if h.engine == nil || h.runs == nil || len(in.Paths) == 0 || len(in.Paths) > 5 || in.WorkspaceRunID == "" || len(in.WorkspaceRunID) > 256 || owner <= 0 {
 		return empty, errFSCode
 	}
 	seen := map[string]bool{}
@@ -51,56 +62,71 @@ func (h *feishuHandlers) analysisWorkspace(owner int64, in feishuAnalysis) (doma
 		}
 		seen[p] = true
 	}
+	// analysisIdentity has already checked read access to this project.
+	// Disallow personal workspaces and child runs aliasing other checkouts.
 	run, ok := h.repo.RunState(in.WorkspaceRunID)
 	if !ok || run.ID != in.WorkspaceRunID || run.ExecutionContext.ProjectID != in.ProjectID || run.IsPersonalWorkspace() ||
-		run.CancelRequested || !run.WorkspaceCleanedAt.IsZero() || engine.WorkspaceRunID(run) != run.ID ||
-		h.engine.RunExecutionRunner(run) != in.RunnerID {
+		run.CancelRequested || !run.WorkspaceCleanedAt.IsZero() || engine.WorkspaceRunID(run) != run.ID {
 		return empty, errFSCode
 	}
-	return run, nil
+	ref := analysisWorkspaceRef{
+		RunID: run.ID, Generation: run.Generation, Status: run.Status,
+		Layout: run.ExecutionContext.RunnerWorkspaceLayout, RunnerID: h.engine.RunExecutionRunner(run),
+	}
+	if ref.RunnerID != "" {
+		runner, ok := h.repo.Runner(ref.RunnerID)
+		if !ok || runner.ID != ref.RunnerID || (runner.OwnerUserID != owner && !runner.SharedWithProject(in.ProjectID)) {
+			return empty, errFSCode
+		}
+		ref.RunnerOwner = runner.OwnerUserID
+	} else {
+		if run.ExecutionContext.ExecutionMode == domain.ExecutionModeRunner {
+			return empty, errFSCode
+		}
+		root, reason := h.engine.LocalRunWorkspace(run)
+		if reason != "" || root == "" {
+			return empty, errFSCode
+		}
+		ref.LocalRoot = root
+	}
+	return ref, nil
 }
 
-func (h *feishuHandlers) analysisCode(ctx context.Context, owner int64, in feishuAnalysis) (map[string]string, error) {
-	if len(in.Paths) == 0 {
+func (h *feishuHandlers) analysisCode(ctx context.Context, ref analysisWorkspaceRef, paths []string, current func() bool) (map[string]string, error) {
+	if len(paths) == 0 {
 		return nil, nil
 	}
-	run, err := h.analysisWorkspace(owner, in)
+	release, err := h.runs.workspaceFiles.Acquire(ctx, ref.RunID)
 	if err != nil {
-		return nil, err
+		return nil, errFSCode
 	}
-	code := make(map[string]string)
+	defer release()
+	code := make(map[string]string, len(paths))
 	budget := 128 << 10
-	for _, name := range in.Paths {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	for _, name := range paths {
+		if !current() {
+			return nil, errFSChanged
 		}
 		var content string
-		if in.RunnerID == "" {
-			root, reason := h.engine.LocalRunWorkspace(run)
-			if reason != "" || root == "" {
-				return nil, errFSCode
-			}
-			content, _, err = readWorkspaceFile(root, name)
+		if ref.RunnerID == "" {
+			content, _, err = readWorkspaceFile(ref.LocalRoot, name)
 			if err != nil {
 				return nil, errFSCode
 			}
 		} else {
-			conn, session, e := h.feishuConnection(owner, in.RunnerID)
-			if e != nil {
-				return nil, errFSCode
-			}
-			reply, sent, e := h.controls.send(ctx, conn, domain.RunnerWorkspaceRequest{
-				Operation: domain.RunnerWorkspaceOperationFile, RunID: runnerWorkspaceRunID(run),
-				WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, RunStatus: run.Status, Path: name,
+			// The standard workspace RPC carries only the file selector.
+			// No Feishu URL, question, document or model data goes to a Runner.
+			reply, status, _ := h.runs.requestRunnerWorkspace(ctx, ref.RunnerID, domain.RunnerWorkspaceRequest{
+				Operation: domain.RunnerWorkspaceOperationFile, RunID: ref.RunID,
+				WorkspaceLayout: ref.Layout, RunStatus: ref.Status, Path: name,
 			})
 			var data struct {
-				Path, Content string
-				Size          int64
+				Path, Content, SHA256, Ref string
+				Size                       int64
 			}
-			if e != nil || !sent || reply.Error != "" || len(reply.Payload) > 1<<20 || json.Unmarshal(reply.Payload, &data) != nil || data.Path != name || int64(len(data.Content)) != data.Size {
-				return nil, errFSCode
-			}
-			if after, nonce, e := h.feishuConnection(owner, in.RunnerID); e != nil || after != conn || nonce != session {
+			if status != 0 || reply.Status != http.StatusOK || reply.Error != "" || len(reply.Payload) > 1<<20 ||
+				json.Unmarshal(reply.Payload, &data) != nil || data.Path != name || data.Ref != "" ||
+				int64(len(data.Content)) != data.Size || runtime.WorkspaceContentSHA(data.Content) != data.SHA256 {
 				return nil, errFSCode
 			}
 			content = data.Content

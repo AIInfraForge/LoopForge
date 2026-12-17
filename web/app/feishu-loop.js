@@ -104,21 +104,23 @@ window.FeishuLoops = (() => {
       const label = {
         pending:t('待运行','Pending'), running:t('运行中','Running'), ready:t('已完成','Ready'),
         failed:t('执行失败，下个周期重试','Failed, retry next cycle'), stopped:t('已停止','Stopped'),
-        expired:t('已到期','Expired'), revoked:t('授权已失效','Access revoked'),
+        expired:t('已到期','Expired'), revoked:t('已停止','Stopped'),
       }[task.state] || t('暂不可用','Unavailable');
+      const revoked = task.state === 'revoked';
       const tone = {ready:'success',running:'info',failed:'error',revoked:'warn'}[task.state] || 'muted';
       const node = document.createElement('article');
       node.innerHTML = `<div class="fs-line"><strong>${text(task.projectName || t('私有任务','Private schedule'))}</strong>
           <span class="hui-badge" data-size="sm" data-tone="${tone}">${label}</span>
           <span class="fs-note">${period(task.intervalMinutes)} · ${t('截止','Until')} ${text(date(task.expiresAt))}</span>
         </div>
-        ${task.question ? `<p class="fsl-question">${text(task.question)}</p>
-          <div class="fs-note">${text(task.model)} · ${task.sandbox === 'native' ? t('系统轻量隔离','Native sandbox') : 'Docker'} · ${text(task.runnerId || t('云端','Cloud'))}</div>
+        ${revoked ? `<p class="fs-note">${t('授权已失效，请重新创建并确认。','Access revoked. Create a new schedule and confirm access again.')}</p>` : ''}
+        ${!revoked && task.question ? `<p class="fsl-question">${text(task.question)}</p>
+          <div class="fs-note">${text(task.model)} · ${t('由平台处理','Processed by LoopForge')}</div>
           <div class="fs-note">${text(task.url)}</div>` : ''}
         <div class="fs-line fsl-actions">
           <span class="fs-note">${task.nextRunAt && Date.parse(task.nextRunAt) < Date.parse(task.expiresAt) ? t('下次运行','Next run')+' '+text(date(task.nextRunAt)) : task.lastRunAt ? t('上次运行','Last run')+' '+text(date(task.lastRunAt)) : ''}</span>
-          ${task.hasResult ? `<button class="button small hui-btn-soft" type="button" data-result>${t('查看结果','View result')}</button>` : ''}
-          ${task.enabled ? `<button class="button small" type="button" data-stop>${t('停止','Stop')}</button>` : ''}
+          ${!revoked && task.hasResult ? `<button class="button small hui-btn-soft" type="button" data-result>${t('查看结果','View result')}</button>` : ''}
+          ${!revoked && task.enabled ? `<button class="button small" type="button" data-stop>${t('停止','Stop')}</button>` : ''}
           <button type="button" class="button small danger-outline" data-delete>${t('删除','Delete')}</button>
         </div><div role="status" class="fs-note"></div>`;
       const path = '/' + encodeURIComponent(task.id);
@@ -189,10 +191,6 @@ window.FeishuLoops = (() => {
             <input name="url" type="url" required spellcheck="false" maxlength="2048" placeholder="https://…feishu.cn/docx/…"></label>
           <label class="fsl-wide">${t('每次分析的问题','Question for every run')}
             <textarea name="question" rows="2" maxlength="4000" required spellcheck="false" placeholder="${t('例如，列出本周到期的课程准备事项','List preparation tasks due this week')}"></textarea></label>
-          <label>${t('执行机器','Execution machine')}<select name="runner" class="select">
-            <option value="">${t('LoopForge 云端','LoopForge cloud')}</option></select></label>
-          <label>${t('沙箱','Sandbox')}<select name="sandbox" class="select"><option value="docker">Docker</option>
-            <option value="native">${t('系统轻量隔离','Native sandbox')}</option></select></label>
           <label class="fsl-wide">${t('个人模型','Personal model')}
             <select name="modelPicker" class="select"><option value="">${t('手动填写模型 ID','Enter a model ID')}</option></select>
             <input name="model" required maxlength="256" placeholder="codex:gpt-5.4" spellcheck="false" aria-label="${t('个人模型 ID','Personal model ID')}"></label>
@@ -201,7 +199,7 @@ window.FeishuLoops = (() => {
           <label>${t('截止日（本地时间 23:59）','End date (23:59 local time)')}
             <input type="date" name="end" required min="${day(0)}" max="${day(89)}" value="${day(7)}"></label>
         </div>
-        <p class="fs-note" data-env-message>${t('仅使用云端或本人未共享的机器。无法执行时不会自动换机器。','Use the cloud or your own unshared machine. No automatic fallback.')}</p>
+        <p class="fs-note">${t('LoopForge 平台使用你的飞书应用定期读取文档。','LoopForge uses your Feishu app to read the document on schedule.')}</p>
         <p>${t('创建后立即安排首次运行。只读取正文，不读取附件和工作区。即使退出登录也会继续执行，截止后清除内容与结果。','The first run is queued immediately. Only document text is read. Files and workspaces are excluded. Runs continue after sign-out. Task content and results are cleared on expiry.')}</p>
         <label class="fsl-consent"><input type="checkbox" name="consent" required>
           ${t('我同意定期将正文和问题发送给所选个人模型，可能产生费用。','I authorize sending the document text and question to this personal model on schedule. Charges may apply.')}</label>
@@ -223,16 +221,6 @@ window.FeishuLoops = (() => {
         model.disabled = !!picker.value;
       };
       const opts = {silent:true, signal, cache:'no-store'};
-      api('/api/runners?mine=1', opts).then(items => {
-        if (!current()) return;
-        for (const machine of items || []) {
-          if (!machine.id || machine.ownerUserId !== owner || machine.sharedProjectIds?.length) continue;
-          const suffix = machine.status === 'online' ? '' : t(' · 离线',' · Offline');
-          control('runner').append(new Option((machine.name || machine.id) + suffix, machine.id));
-        }
-      }).catch(() => {
-        if (current()) form.querySelector('[data-env-message]').textContent = t('个人机器列表暂不可用。可取消创建并稍后重试。','Personal machines could not be loaded. Cancel and try again later.');
-      });
       api('/api/assistant/models', opts).then(data => {
         if (!current()) return;
         const engines = window.AgentFlowAssistantModels?.featureExecutors(data) || [];
@@ -263,12 +251,12 @@ window.FeishuLoops = (() => {
         }
         if (!control('consent').checked) return;
         const data = {url:control('url').value.trim(), question:control('question').value.trim(), projectId:selected.id,
-          runnerId:control('runner').value, sandbox:control('sandbox').value, model:modelID,
+          model:modelID,
           intervalMinutes, expiresAt:end.toISOString(), version:binding.version};
         const cancel = panel.querySelector('#fsLoopCancel');
         cancel.disabled = true;
         for (const el of form.elements) el.disabled = true;
-        message.textContent = t('正在检查文档和执行权限…','Checking document and execution access…');
+        message.textContent = t('正在检查文档和模型访问权限…','Checking document and model access…');
         try {
           const response = await call('', data, epoch);
           notify();

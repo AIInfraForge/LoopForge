@@ -15,7 +15,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/feishutls"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/preview"
 	"agentflow/internal/runtime"
@@ -93,9 +92,6 @@ type runnerWorkspaceWaiter struct {
 }
 
 type runnerControlConn struct {
-	feishuSession               string    // guarded by runnerControlHub.mu
-	feishuSessionHash           string    // authenticated at upgrade, never sent to the runner
-	feishuCertExpiresAt         time.Time // earliest expiration in the client chain
 	runnerID                    string
 	ownerUserID                 int64
 	supportsSSHHostKeyProbe     bool
@@ -148,8 +144,7 @@ func (h *runnerControlHub) requestRelayed(ctx context.Context, runnerID string, 
 }
 
 func (h *runnerControlHub) request(ctx context.Context, runnerID string, request domain.RunnerWorkspaceRequest, mayRelay, expectReconnect bool) (domain.RunnerWorkspaceResponse, error) {
-	// Feishu requires a single, directly authenticated socket. No relay or retry.
-	if runnerID == "" || request.Operation == domain.RunnerWorkspaceOperationFeishuCLI || request.Feishu != nil {
+	if runnerID == "" {
 		return domain.RunnerWorkspaceResponse{}, errRunnerWorkspaceUnavailable
 	}
 	var waitUntil time.Time
@@ -394,7 +389,6 @@ func (h *runnerControlHub) resolveWorkspace(conn *runnerControlConn, requestID s
 func (h *runnerControlHub) register(runner domain.Runner, ws *websocket.Conn, supportsSSHHostKeyProbe, supportsDockerSandboxLimits, supportsPrivilegedSandbox bool) *runnerControlConn {
 	c := &runnerControlConn{
 		runnerID: runner.ID, ownerUserID: runner.OwnerUserID, ws: ws, supportsSSHHostKeyProbe: supportsSSHHostKeyProbe,
-		feishuSessionHash:           runner.SessionTokenHash,
 		supportsDockerSandboxLimits: supportsDockerSandboxLimits,
 		supportsPrivilegedSandbox:   supportsPrivilegedSandbox,
 		send:                        make(chan runnerControlMessage, 64), done: make(chan struct{}),
@@ -716,14 +710,6 @@ func (h *runnersHandlers) runnerControlConnect(c *gin.Context) {
 	conn := h.runnerControls.register(runner, ws, c.GetHeader(domain.RunnerSSHHostKeyProbeHeader) == "1",
 		c.GetHeader(domain.RunnerDockerSandboxLimitsHeader) == "1", c.GetHeader(domain.RunnerPrivilegedSandboxHeader) == "1")
 	defer h.runnerControls.unregister(conn)
-	if session := feishuControlSession(c.Request); session != "" {
-		if until, ok := feishutls.Authorize(c.Request.TLS, runner.ID, time.Now()); ok {
-			h.runnerControls.mu.Lock()
-			conn.feishuSession = session
-			conn.feishuCertExpiresAt = until
-			h.runnerControls.mu.Unlock()
-		}
-	}
 	if ws.Subprotocol() == preview.RunnerTunnelProtocol {
 		h.runnerControls.mu.Lock()
 		conn.previewConnection = c.GetHeader(preview.RunnerTunnelConnection)

@@ -11,7 +11,7 @@
    - **Obsidian**：接入本地 Obsidian Local REST API（默认 `https://127.0.0.1:27124`），填写 API Key 即可只读检索与读取笔记（自动排除 `.obsidian`、`.git` 等隐藏配置目录）。
    - **Notion**：使用 Notion Internal Integration Token 接入已授权的 Database 与 Page（自动将 Notion Block 转换为 Markdown）。
    - **思源笔记（SiYuan）**：接入思源本地内核（默认 `http://127.0.0.1:6806`），使用思源 `api.token` 鉴权。
-   - **飞书知识库（Feishu）**：在[个人配置中绑定独占应用](feishu-private-app.md)，所有项目自动生效。粘贴链接可预览，在项目对话中可选择[私有分析](feishu-private-analysis.md)。后文的通用连接器绑定、授权与代理说明不适用于这些飞书功能。
+   - 在[个人配置中绑定独占飞书应用](feishu-private-app.md)后，所有项目自动生效。粘贴链接可预览原文。在项目对话中选择个人模型进行[私有分析](feishu-private-analysis.md)，或在飞书阅读面板管理私有定时 LOOP。三种操作都无需选择执行环境。仅勾选远程工作区代码时需要原有 Runner 在线。后文的通用连接器授权与代理说明不适用于飞书。
    - **WeKnora / 通用 MCP**：在新建连接器下拉框中选择 `WeKnora`（填写服务地址与 `X-API-Key`）或 `自定义 MCP`（支持 Bearer Token、自定义 Header 与 OAuth 2.0 授权）。
 3. 填写参数后可点击 **「测试连接」** 探测连通性与可见知识库/工具列表，确认无误后点击 **「保存」**。
 

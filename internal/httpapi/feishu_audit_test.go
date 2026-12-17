@@ -35,7 +35,7 @@ func TestFeishuAuditTracksOwnerAndRedactsData(t *testing.T) {
 			t.Fatal("invalid audit projection")
 		}
 		if event.Action == "analyze" && event.Success {
-			if event.ID != result["requestId"] || event.Source != "browser" || event.Sandbox != "native" ||
+			if event.ID != result["requestId"] || event.Source != "browser" || event.Sandbox != "" || event.RunnerHash != "" ||
 				event.Stage != "delivery" || event.ResourceHash != feishuAuditHash(fsURL) || event.ProjectHash != feishuAuditHash("school") ||
 				event.AppHash != feishuAuditHash("cli_alpha") {
 				t.Fatal("analysis audit does not match the delivered answer")

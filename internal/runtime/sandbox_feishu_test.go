@@ -14,7 +14,7 @@ import (
 
 func TestFeishuEnvironmentRemovedAfterTaskOverrides(t *testing.T) {
 	host := []string{"PATH=/bin", "LARKSUITE_CLI_AUTH_PROXY=fixture", "LOOPFORGE_OAUTH_FEISHU_CLIENT_SECRET=fixture", "AGENTFLOW_CREDENTIAL_KEYS=fixture",
-		"LOOPFORGE_LARK_CLI_PATH=fixture", "LOOPFORGE_FEISHU_RUNNER_KEY=fixture"}
+		"LOOPFORGE_LARK_LEGACY_SETTING=fixture"}
 	if got := controlledBaseEnvironment(host); !slices.Equal(got, []string{"PATH=/bin"}) {
 		t.Fatal("base environment included host Feishu settings")
 	}
@@ -68,20 +68,12 @@ func TestLarkHostPathsMaskedInNativeSandbox(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	key := filepath.Join(workspace, "runner.key")
-	if err := os.WriteFile(key, []byte("fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LOOPFORGE_FEISHU_RUNNER_KEY", key)
-	if checkDockerLarkMounts(workspace) == nil || checkDockerLarkMounts(key) == nil {
-		t.Fatal("Runner key exposed in Docker mounts")
-	}
 	profile, err := seatbeltProfileCommand(workspace, SandboxRequirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	allow := strings.LastIndex(profile, "(allow file-write*")
-	for _, dir := range append(protected, custom, key) {
+	for _, dir := range append(protected, custom) {
 		rule := "(deny file-read* file-write* (subpath " + strconv.Quote(dir) + "))"
 		if strings.LastIndex(profile, rule) <= allow {
 			t.Errorf("missing final denial for %s", dir)
@@ -92,9 +84,6 @@ func TestLarkHostPathsMaskedInNativeSandbox(t *testing.T) {
 	cmd, err := linux.command(t.Context(), command, nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(cmd.Args, "\x00"), "--ro-bind\x00/dev/null\x00"+seatbeltResolvePath(key)+"\x00") {
-		t.Fatal("missing bwrap mask for Runner key")
 	}
 	for _, dir := range protected {
 		target, err := filepath.EvalSymlinks(dir)

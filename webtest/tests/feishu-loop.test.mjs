@@ -7,7 +7,7 @@ const loops = base + '/loops';
 const binding = {ownerUserId:7, configured:true, enabled:true, version:5, appId:'cli_private'};
 const url = 'https://company.feishu.cn/wiki/PrivateLink';
 const task = {id:'tsk', projectId:'edu', projectName:'课程', url, question:'Private question', enabled:true, state:'ready',
-  intervalMinutes:60, model:'codex:test', sandbox:'docker', runnerId:'', expiresAt:new Date(Date.now()+4*3600000).toISOString(),
+  intervalMinutes:60, model:'codex:test', expiresAt:new Date(Date.now()+4*3600000).toISOString(),
   lastRunAt:new Date().toISOString(), hasResult:true};
 
 async function open(t,view = 'settings',tasks = []) {
@@ -25,24 +25,27 @@ async function open(t,view = 'settings',tasks = []) {
   app.evaluate("state.data.projects=[{id:'edu',name:'课程'},{id:'other',name:'其他'}]; state.projectFilter='edu'");
   assert.ok($('#fsLoops'));
   assert.ok(!app.router.calls.some(c=>c.path===loops));
+  const before = app.router.calls.length;
+  t.after(() => {
+    const network = app.router.calls.slice(before);
+    assert.deepEqual(network.filter(c => c.path.startsWith('/api/runners') || c.path === base + '/runner-check').map(c => c.path), []);
+  });
   await click('#fsLoops');
   return {...app,$,click};
 }
 
 test('creating a private LOOP only submits explicit fixed fields in the current project', async t => {
   const a=await open(t,'knowledge');
-  a.router.get('/api/runners?mine=1',[
-    {id:'mine',ownerUserId:7,name:'My Mac',status:'online'},{id:'foreign',ownerUserId:8,name:'Other machine'},
-    {id:'shared',ownerUserId:7,sharedProjectIds:['edu']},
-  ]);
   a.router.post(loops,{ownerUserId:7,id:'tsk'});
   a.$('#fsRead input').value=url;
   await a.click('#fsLoopNew');
   const get = name => a.$('#fsLoopForm').elements.namedItem(name);
   assert.equal(get('url').value,url);
-  assert.deepEqual([...get('runner').options].map(item => item.value),['','mine']);
-  get('runner').value='mine';
-  get('sandbox').value='native';
+  assert.equal(get('runner'),null);
+  assert.equal(get('sandbox'),null);
+  assert.match(a.$('#fsLoopForm').textContent,/平台使用你的飞书应用/);
+  assert.doesNotMatch(a.$('#fsLoopForm').textContent,/执行机器|沙箱|Docker|系统轻量隔离/);
+  assert.ok(a.router.calls.some(c => c.path === '/api/assistant/models'));
   get('model').value='codex:test';
   get('question').value='Private question';
   get('interval').value='60';
@@ -60,18 +63,21 @@ test('creating a private LOOP only submits explicit fixed fields in the current 
   assert.equal(writes().length,1);
   const {expiresAt,...payload}=writes()[0].body;
   assert.ok(Date.parse(expiresAt)>Date.now()+3600000);
-  assert.deepEqual(payload,{projectId:'edu',url,question:'Private question',runnerId:'mine',sandbox:'native',model:'codex:test',intervalMinutes:60,version:5,ownerUserId:7});
+  assert.deepEqual(payload,{projectId:'edu',url,question:'Private question',model:'codex:test',intervalMinutes:60,version:5,ownerUserId:7});
   assert.doesNotMatch(JSON.stringify(a.window.localStorage),/PrivateLink|Private question/);
 });
 
 test('results are fetched on demand, rendered as plain text, and cleared on account change', async t => {
   const a=await open(t,'settings',[task]);
+  assert.match(a.$('#fsLoopPanel').textContent,/codex:test.*由平台处理/);
+  assert.doesNotMatch(a.$('#fsLoopPanel').textContent,/Docker|系统轻量隔离|云端|重新创建并确认/);
   const endpoint=loops+'/tsk/result';
   a.router.post(endpoint,{ownerUserId:7,id:'tsk',answer:'<img src=x> Private reply',model:'codex:test',lastRunAt:task.lastRunAt});
   assert.equal(a.router.calls.some(c=>c.path===endpoint),false);
   await a.click('#fsLoopPanel [data-result]');
   assert.equal(a.$('#fsLoopPanel .fs-text').textContent,'<img src=x> Private reply');
   assert.equal(a.$('#fsLoopPanel img'),null);
+  assert.doesNotMatch(a.$('#fsLoopPanel').textContent,/Docker|系统轻量隔离|云端/);
   assert.deepEqual(a.router.calls.find(c=>c.path===endpoint).body,{ownerUserId:7});
   a.window.dispatchEvent(new a.window.StorageEvent('storage',{key:'agentflow.feishu-app-changed'}));
   assert.equal(a.$('#fsLoopPanel'),null);
@@ -83,13 +89,16 @@ test('revoked entries hide private fields, stop and delete require owner confirm
   const endpoint=loops+'/tsk';
   a.router.post(endpoint+'/stop',{ownerUserId:7,id:'tsk'});
   a.router.post(endpoint+'/delete',{ownerUserId:7,id:'tsk'});
-  a.router.get(loops,{ownerUserId:7,items:[{id:'tsk',state:'revoked',enabled:false,expiresAt:task.expiresAt,intervalMinutes:60}]});
+  a.router.get(loops,{ownerUserId:7,items:[{...task,projectName:'',state:'revoked',enabled:false,runnerId:'old-host',sandbox:'native',driver:'old-driver'}]});
   await a.click('#fsLoopPanel [data-stop]');
   assert.equal(a.router.calls.some(c=>c.path===endpoint+'/stop'),false);
   await a.click('#confirmOkBtn');
   assert.deepEqual(a.router.calls.find(c=>c.path===endpoint+'/stop').body,{ownerUserId:7});
   assert.ok(a.$('#fsLoopPanel [data-delete]'));
   assert.equal(a.$('#fsLoopPanel [data-result]'),null);
+  assert.equal(a.$('#fsLoopPanel [data-stop]'),null);
+  assert.match(a.$('#fsLoopPanel').textContent,/授权已失效，请重新创建并确认/);
+  assert.doesNotMatch(a.$('#fsLoopPanel').textContent,/old-host|old-driver|系统轻量隔离/);
   assert.doesNotMatch(a.$('#fsLoopPanel').textContent,/Private question|课程|PrivateLink/);
   await a.click('#fsLoopPanel [data-delete]');
   await a.click('#confirmOkBtn');

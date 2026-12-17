@@ -190,7 +190,7 @@ window.FeishuApp = (() => {
     root.innerHTML = `<section class="fs-card">
       <div class="fs-section">
         <div class="fs-line"><h2>${title}</h2><span class="hui-badge" data-size="sm" data-tone="${enabled?'success':'muted'}">${label}</span></div>
-        <p>${lfT('仅本人使用。每个 App ID 只能绑定一个 LoopForge 账号。','Only you can use this app. Each App ID can be bound to just one LoopForge account.')}</p>
+        <p>${lfT('LoopForge 平台通过你的应用读取飞书文档，无需另装工具。每个 App ID 只能绑定一个账号，仅本人使用。','LoopForge reads Feishu documents through your app. No extra installation is needed. Each App ID belongs to one account and only you can use it.')}</p>
       </div>
       <div class="fs-section">
         ${editing ? `<h3>${lfT('填写应用凭据','Enter app credentials')}</h3>
